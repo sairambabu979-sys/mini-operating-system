@@ -75,6 +75,7 @@ void asm_offsets(void)
     OFFSET(KJMP_R15, kjmp_buf, r15);
     OFFSET(KJMP_RSP, kjmp_buf, rsp);
     OFFSET(KJMP_RIP, kjmp_buf, rip);
+    OFFSET(KJMP_RFLAGS, kjmp_buf, rflags);
 
     /* Tasks (sched/sched.h) */
     OFFSET(TASK_SAVED_RSP, task, saved_rsp);
