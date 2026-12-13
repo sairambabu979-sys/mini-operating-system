@@ -15,7 +15,8 @@ test reaches are listed under [Known limitations](#known-limitations).
 ```
 $ make run
 1234567
-cpu: AuthenticAMD, 40-bit physical / 57-bit virtual; nx=1 pge=1 1g=1 smep=1 smap=1 apic=1 x2apic=0
+cpu: AuthenticAMD, 40-bit physical / 57-bit virtual; nx=1 pge=1 1g=1 smep=1 smap=1 apic=1 x2apic=0 hypervisor=TCGTCGTCGTCG
+cpu: QEMU TCG CPU version 2.5+
 vmm: direct map: 127 MiB at 0xffff800000000000
 pmm: 124 MiB managed, 768 KiB metadata at 0x1ba000, highest frame 0x7fdf000
 initrd: 31 entries, 510 KiB at 0x107c000
@@ -31,7 +32,7 @@ irq: using the local APIC and 24 I/O APIC pin(s)
 hpet: 100.000000 MHz, 64-bit counter, 3 comparators, at 0xfed00000
 time: tick: local APIC timer at 1000 Hz (1000004 ns/tick); TSC 2100.897 MHz; calibrated against the HPET
 sched: round robin, 10 ms slices, 16 KiB kernel stacks
-minios 1.6.0 (x86_64, debug build)
+minios 1.7.0 (x86_64, debug build)
 ...
 init: pid 3, starting 11 programs
 hello: hello from ring 3, pid 4
@@ -82,7 +83,7 @@ gmake host-test check-binary qemu-test     # make test, but for its gdb step
 ```
 
 `run_tests.py`, and so `make run-uefi`, finds Homebrew QEMU's UEFI firmware by itself
-(or set `OVMF_CODE`, and `OVMF_VARS` if its name does not imply the store). QEMU emulates the x86_64 machine in software there, as it does in CI.
+(or set `OVMF_CODE`, and `OVMF_VARS` if its name does not imply the store). QEMU emulates the x86_64 machine in software there (TCG), as it does in most of CI.
 
 ```sh
 make            # bootloader, kernel, user programs, disk images  -> build/debug/
@@ -91,14 +92,17 @@ make run-uefi   # the same kernel through OVMF and the UEFI loader
 make run-shell  # the shell (init=sh), typed at from this terminal; Ctrl-A x quits
 make test       # every test suite below but the x2APIC run, for one CONFIG
 make check      # check-format + lint + test, for one CONFIG; run before committing
+make usb-image  # the in-kernel tests on a USB stick, for a real PC (docs/hardware.md)
 ```
 
 A plain `make check` (`CONFIG=debug`) runs CI's lint job and the tests of its
 debug job. CI (`.github/workflows/ci.yml`) also builds (`make`) and tests (`make
 test`) `CONFIG=release`, and its `x2apic` job builds QEMU 9.2.0 and runs
-`make test-x2apic` with it (debug build). So everything CI runs is `make all
+`make test-x2apic` with it (debug build). Its `kvm` job runs `make test` again for
+both configurations with `QEMU_ACCEL=kvm`. So everything CI runs is `make all
 check`, then `make CONFIG=release all test`, then `make test-x2apic
-QEMU=<a QEMU 9.x qemu-system-x86_64>`. CI lints with the debug flags only.
+QEMU=<a QEMU 9.x qemu-system-x86_64>`, then `make test QEMU_ACCEL=kvm` for each
+CONFIG. CI lints with the debug flags only.
 
 | Option | Effect |
 |--------|--------|
@@ -107,6 +111,8 @@ QEMU=<a QEMU 9.x qemu-system-x86_64>`. CI lints with the debug flags only.
 | `CMDLINE="..."` | kernel options for `make run` and `make run-uefi` (see below) |
 | `QEMU_DISPLAY=gtk` | also open a window showing the screen console (`none` by default); with `make run-shell`, typing in it reaches the PS/2 keyboard |
 | `make run-shell` / `make run-shell-uefi` | boot the shell image; as with `make run`, this terminal is COM1 (Ctrl-C goes to the guest, Ctrl-A x quits QEMU) |
+| `QEMU_ACCEL=kvm` | every test boots under KVM with `-cpu host` instead of TCG with `-cpu max`; needs a usable `/dev/kvm`, and never falls back to TCG |
+| `make usb-image` | `build/<config>/usb-ktest.img`, the in-kernel tests for a real PC, booting under the BIOS and UEFI from one USB stick ([docs/hardware.md](docs/hardware.md)) |
 | `make bench` | microbenchmarks |
 | `make test-x2apic QEMU=...` | the in-kernel suite in x2APIC mode; needs QEMU 9.0 or later (see [Testing](#testing)) |
 | `make debug` | QEMU waits for gdb on `:1234` (`gdb -x tools/gdb/gdbinit build/debug/kernel.elf`); adds `minios-tasks` and `minios-ptwalk ADDR` |
@@ -124,7 +130,8 @@ the first line break). Unknown options are ignored.
 | `noapic` | 8259 PIC and PIT tick instead of the I/O APIC and LAPIC timer |
 | `x2apic` | switch the local APIC from xAPIC to x2APIC mode, if the CPU has x2APIC; no effect on the 8259 path |
 | `nohpet` | calibrate against PIT channel 2 instead of the HPET |
-| `ktest` | run the in-kernel test suite, report TAP, exit QEMU with its result |
+| `ktest` | run the in-kernel test suite, report TAP and a summary for the screen, exit QEMU with its result; without QEMU's exit device (a real PC), halt with the summary on screen |
+| `ktest-plant-failure` | with `ktest`, make one test (`planted_failure_when_asked`) fail, for the runner's own tests |
 | `bench` | run the microbenchmarks, exit QEMU |
 | `init=NAME` | start the program `NAME` (1 to 15 characters) as the first process instead of `init`; a bad name panics |
 | `exit-after-init` | exit QEMU when the first process exits: success if its status is 0, failure otherwise |
@@ -137,6 +144,8 @@ same kernel with a fixed command line: `disk-ktest.img` and
 `disk-uefi-ktest.img` (`ktest`), `disk-ktest-noapic.img` (`ktest noapic`),
 `disk-ktest-nohpet.img` (`ktest nohpet`), `disk-ktest-quiet.img` (`ktest
 console=serial loglevel=warn`), `disk-ktest-x2apic.img` (`ktest x2apic`),
+`disk-ktest-planted.img` (`ktest ktest-plant-failure`), `usb-ktest.img`
+(`ktest`, booting under the BIOS and UEFI),
 `disk-panic.img` (`selftest=panic`), `disk-demo.img`, `disk-uefi-demo.img` and
 the three `disk-a20-*.img` (`exit-after-init`), `disk-shell.img` and
 `disk-uefi-shell.img` (`init=sh exit-after-init`), `disk-badinit.img`
@@ -158,6 +167,7 @@ is not an archive: both must panic, as init lives in the initrd), `disk-bench.im
 | **Processes** | Per-process address spaces, ELF loader, syscall/sysret. SYSRET avoided for non-canonical returns (CVE-2012-0217), with recovery when `iretq` itself faults. Validated user copies. Eager FPU switching, from a zeroed initial state. Faults kill only the faulting process (a machine check panics). RFLAGS.NT and AC set in ring 3 can neither crash another task nor switch SMAP off. |
 | **Input** | PS/2 keyboard through the 8042 (translation to scan code set 1, US layout, every controller wait bounded, the A20 and reset lines never touched) on IRQ 1, and COM1 receive on IRQ 4, into one queue that `read()` drains: raw bytes, no echo. `read()` blocks without losing a wakeup and rejects a bad buffer before taking a byte. The shell edits the line itself (Backspace, Ctrl-U, Ctrl-C, Ctrl-D; escape sequences swallowed) and runs programs by name, with up to 8 arguments split at spaces, alone or as a pipeline `a | b | c`, with `< file`, `> file` and `>> file`. |
 | **Files** | An initrd (a ustar archive the build makes with every program in `/bin` and `rootfs/` at `/`) that both loaders hand over and the kernel reserves, checks and runs programs from. `open`, `read`, `write`, `close`, `readdir`, `fstat` and `unlink` by absolute path: the initrd read-only, and `/tmp`, up to 32 files and 1 MiB in RAM, gone at reboot. A process's fds point at shared, counted open files (the console, an initrd file, a `/tmp` file, a pipe end), 0-2 given by `spawn` and 8 more of its own, all closed at exit. `pipe()`: a 4 KiB buffer with blocking reads and writes, the end of input when the last writer goes, `-EPIPE` when the last reader does. `cat`, `ls` and `wc`, and a shell whose `help` lists `/bin`. The tar reader (fuzzed), the path layer and `/tmp`'s core (checked against a model) are pure code, host-tested; the kernel tests check every file against a hash manifest written into the initrd. |
+| **Testing** | Every test that boots the kernel runs under QEMU's TCG emulator and under KVM on a real CPU. A boot kit for real PCs (`make usb-image`): one image for a USB stick, booting under the BIOS and UEFI, that runs the in-kernel tests and halts with a summary on screen (version, loader, CPU, the counts and the first failure). Tests that type through something QEMU has and a PC may not (8042 command `0xD2`, the UART's loopback) skip, saying why. |
 | **Hardening** | W^X in kernel and user space, kernel UBSan, stack protector, guard pages, poisoned heap (debug builds), and build-time checks for the flags whose absence corrupts silently. |
 
 ## Architecture
@@ -193,13 +203,17 @@ Virtual memory:
 ## Testing
 
 `make test` runs all of these but the x2APIC run, for one CONFIG; CI runs them for
-both debug and release, and the x2APIC run in a job of its own.
+both debug and release, under TCG and again under KVM (`QEMU_ACCEL=kvm`), and the
+x2APIC run in a job of its own.
 
 | Layer | What runs | Where |
 |-------|-----------|-------|
-| Host unit tests | Kernel code built for Linux under ASan + UBSan. printf against glibc (20k random formats); memory-map sanitizer against brute force; buddy allocator fuzz with full verification; ELF validator, ACPI table parser and initrd (tar) reader against hostile and randomly corrupted input; the console's text grid against a reference terminal model on random output, and its pixel drawing exact to the byte. | `tests/host/` |
+| Host unit tests | Kernel code built for Linux under ASan + UBSan. printf against glibc (20k random formats); memory-map sanitizer against brute force; buddy allocator fuzz with full verification; ELF validator, ACPI table parser and initrd (tar) reader against hostile and randomly corrupted input; the console's text grid against a reference terminal model on random output, and its pixel drawing exact to the byte; the COM1 and 8042 drivers against model devices, including an 8042 that does not echo command `0xD2`. | `tests/host/` |
 | Binary checks | No SSE/AVX in kernel code; W^X segment layout; entry point. Build-time guard for `-mno-red-zone`, `-mgeneral-regs-only`, `-mcmodel=kernel`. | `tools/check_kernel.py`, `Makefile` |
-| In-kernel tests | 165 `KTEST()`s (158 in release builds, which compile out the 7 that test debug-only checks), TAP over serial, booted with **128 MiB and 4 GiB** of RAM, on the APIC path with an HPET, without one, with `nohpet` and without a PIT, and on the legacy 8259 path: chosen by `noapic`, or automatically on a CPU without a local APIC. A machine with neither clock, and the 8259 path without a PIT, must panic with a clear message. Each run states its exact number of skipped tests (from 1 on the default path to 11 on the 8259 path without an HPET) and, except under `loglevel=warn`, which hides the line, the clock the calibration must report. Every protection is checked by attempting the forbidden access. | `tests/kernel/` |
+| In-kernel tests | 166 `KTEST()`s (159 in release builds, which compile out the 7 that test debug-only checks), TAP over serial, booted with **128 MiB and 4 GiB** of RAM, on the APIC path with an HPET, without one, with `nohpet` and without a PIT, and on the legacy 8259 path: chosen by `noapic`, or automatically on a CPU without a local APIC. A machine with neither clock, and the 8259 path without a PIT, must panic with a clear message. Each run states its exact number of skipped tests (from 1 on the default path to 11 on the 8259 path without an HPET) and, except under `loglevel=warn`, which hides the line, the clock the calibration must report. Every protection is checked by attempting the forbidden access. | `tests/kernel/` |
+| KVM | `make test QEMU_ACCEL=kvm`: every run above and below boots under KVM on the host's CPU (`-cpu host`), with the same expectations, apart from the A20 methods, which KVM cannot test (A20 is always on). The first run requires the guest to see KVM's CPUID signature (`hypervisor=KVMKVMKVM`), and the runner refuses to start without `/dev/kvm`. CI runs it on GitHub's runners (AMD EPYC). | CI's `kvm` job |
+| As on a real PC | The in-kernel suite with no isa-debug-exit: the kernel halts, and the runner reads the VGA text screen through QMP until it holds still and shows the summary. Then with no exit device, no COM1 and no 8042: 11 tests skip, none fails. A failing test (planted on purpose) must fail the run and be summarized on screen, test, file, line and message. | `disk-ktest.img`, `disk-ktest-planted.img` |
+| Boot kit | `usb-ktest.img` from a USB stick on xHCI: SeaBIOS boots its MBR and OVMF its EFI system partition, and each runs the whole suite; then under the BIOS as on a real PC, summary on screen. | `usb-ktest.img` |
 | Crash path | A deliberate kernel page fault; the panic decode and backtrace are matched against patterns. | `disk-panic.img` |
 | Whole system | Boots the real `init`, which runs 11 programs and passes only if each ends as expected; again on a machine without ACPI, where the kernel must choose the 8259 and the PIT by itself. | `disk-demo.img` |
 | Shell | The shell image, typed at for real: on the PS/2 keyboard through QMP `send-key` (on the APIC path, the 8259 path and UEFI) and on COM1 with no 8042. Each keystroke goes through the 8042 or the UART, IRQ 1 or 4, the scan code decoder, `read()` and the line editor; the runs check the echo, the editing keys, each program's `[exit N]`, `echo` with its arguments, the not-found and name-too-long messages, `cat` at the console, a pipeline, and redirection to and from `/tmp`. A key pressed during boot must still leave a keyboard, and bytes typed during boot must arrive in order. A bad `init=` must panic with its name. | `disk-shell.img`, `disk-uefi-shell.img`, `disk-badinit.img` |
@@ -233,12 +247,16 @@ Some of what the in-kernel tests prove:
   cleanly at its limit.
 
 The QEMU runner fails on timeout, triple fault, kernel-reported failure or
-a TAP count mismatch, and `make test` proves it: `tests/qemu/check_runner.py`
+a TAP count mismatch, and on a kernel summary whose counts or first failure
+disagree with the TAP results; and `make test` proves it: `tests/qemu/check_runner.py`
 boots kernels that hang and that triple-fault, and requires the runner to
 reject each for the right reason. It also fails a run whose number of
 skipped tests differs from the one the Makefile gives it, whose output
 matches a line the run must not print (`--reject`), or whose prompt never
-appears before it types, all of which `check_runner.py` checks too. Timing-sensitive
+appears before it types; a planted failing test, with the exit device and on
+screen; a halted screen that never shows what it must; a halted kernel that
+panicked; and `QEMU_ACCEL=kvm` with no `/dev/kvm`. `check_runner.py` checks
+every one. Timing-sensitive
 tests were run repeatedly with up to 10 QEMU instances competing for the
 host's cores.
 
@@ -260,9 +278,14 @@ for hardware numbers.
 
 These are deliberate scope cuts and known gaps (see [`docs/PLAN.md`](docs/PLAN.md)):
 
-- **Never booted on real hardware.** Every test that boots the kernel,
-  locally and in CI, runs under QEMU's TCG emulator (never KVM), on one CPU,
-  with SeaBIOS or OVMF as the firmware; the host unit tests run natively.
+- **Never booted on real hardware.** Every test that boots the kernel runs
+  under QEMU, on one CPU, with SeaBIOS or OVMF as the firmware: under the TCG
+  emulator, and in CI under KVM on the runner's AMD EPYC as well, which gives
+  real clocks, a real TSC and real CPUID; the host unit tests run natively.
+  [docs/hardware.md](docs/hardware.md) is a kit for a real PC (`make
+  usb-image`), and its results table has no row yet. Under KVM the A20
+  methods cannot be tested (A20 cannot be turned off there), so only TCG
+  tests them.
   The code written for real machines (the UEFI loader's placement rules, the
   screen console, bounded clock calibration, x2APIC support) runs there only
   where QEMU can set the case up. Paths no test reaches include the
@@ -275,9 +298,10 @@ These are deliberate scope cuts and known gaps (see [`docs/PLAN.md`](docs/PLAN.m
   any reason but Blt-only (24-bit pixels, unaligned channel masks, a
   framebuffer smaller than its mode, no mode information), and its choice of
   a second GOP when the console's is unusable; `loglevel=` values other than
-  `warn`, and unknown `console=` and `loglevel=` values. No test checks what
-  the screen shows after a panic. No real PC has run any of it, and the
-  first one is likely to find something.
+  `warn`, and unknown `console=` and `loglevel=` values. Tests read only the
+  BIOS's VGA text screen (the ktest summary, and a panic drawn to its end),
+  never the UEFI framebuffer. No real PC has run any of it, and the first one
+  is likely to find something.
 - **One CPU.** Locks use atomic exchange and are written for SMP, but
   there is no AP bring-up, no per-CPU run queues and no TLB shootdown.
 - **ISA interrupts only.** No PCI interrupt routing, no MSI, and no ACPI AML
@@ -294,9 +318,10 @@ These are deliberate scope cuts and known gaps (see [`docs/PLAN.md`](docs/PLAN.m
 - **Input from a PS/2 keyboard or COM1 only.** There is no USB stack: a USB
   keyboard can only reach it through the firmware's PS/2 emulation, and
   UEFI-booted PCs that drop that emulation, or have no 8042, have no keyboard
-  (use serial). The keyboard tests type through QEMU's 8042 command 0xD2 and
-  the serial tests through the UART's loopback; both are QEMU-only and would
-  fail, not skip, on hardware without them. US layout, scan code set 1
+  (use serial). The keyboard tests type through 8042 command 0xD2 and the
+  serial tests through the UART's loopback, so on a machine whose controller
+  does not echo 0xD2, or that has no UART at COM1, they skip (saying why) and
+  test nothing. US layout, scan code set 1
   through the controller's translation only; no lock keys or LEDs (the keypad
   always types digits), no arrows, Home, End, Delete, F-keys or Alt, no mouse.
 - **One shared console input.** Keyboard and COM1 bytes merge into one
@@ -362,6 +387,8 @@ These are deliberate scope cuts and known gaps (see [`docs/PLAN.md`](docs/PLAN.m
 - [`docs/design/scheduler.md`](docs/design/scheduler.md): context switch, preemption, lost-wakeup safety
 - [`docs/design/usermode.md`](docs/design/usermode.md): processes, syscall entry/exit, SYSRET hazard, user memory access, files
 - [`docs/design/input.md`](docs/design/input.md): the 8042 and COM1 receive, the input queue, `read()`, the shell
+- [`docs/hardware.md`](docs/hardware.md): the boot kit: the in-kernel tests on a real PC, from a USB stick, and the results so far
+- [`docs/learn/`](docs/learn/): walkthroughs for someone who knows C but not OS internals
 
 ## Repository layout
 

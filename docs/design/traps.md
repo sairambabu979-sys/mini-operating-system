@@ -57,7 +57,7 @@ Checked top to bottom:
 
 | Situation | Response |
 |-----------|----------|
-| A test armed `trap_expect()` for this vector | record vector, error code, CR2 and handler RSP; resume via fixup or `klongjmp` |
+| A test armed `trap_expect()` for this vector | record vector, error code, CR2 and handler RSP; resume via fixup or `klongjmp` (which restores the RFLAGS `ksetjmp` saw: the handler runs with interrupts off, and no `iretq` restores them; without it, every test after the first such jump ran with interrupts off) |
 | Any exception from user mode except NMI and `#MC` (`#BP` included) | `process_kill_on_fault()`: log, kill the process with status `128 + vector` |
 | `#BP` from kernel mode | log, count, continue (the saved RIP already points past `int3`) |
 | NMI, from either mode | count it and record its RIP, continue; reported later (below) |
