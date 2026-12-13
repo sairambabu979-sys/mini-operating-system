@@ -23,6 +23,15 @@ into the guest: it waits for each REGEX to appear after the previous match,
 then types TEXT (backslash escapes allowed, e.g. '\\n', '\\x03'). --input
 ps2 (the default) types keys on the PS/2 keyboard through QMP send-key;
 --input serial writes the bytes to COM1.
+
+--without exit-device (and --without serial) boot the guest as a real PC
+would see it: no isa-debug-exit (no COM1). Such a run ends with the kernel
+halted, so the runner reads the VGA text screen through QMP until it shows
+every --screen-expect regex, in order, then stops QEMU. The kernel then
+must not have exited QEMU by itself.
+
+Every TAP run must end with the kernel's summary line, and its counts must
+be the TAP results' (a failing run's first failure named as well).
 """
 
 import argparse
@@ -99,6 +108,11 @@ def ovmf_drives(workdir: Path) -> list[str]:
 SUN_PATH_MAX = 108 if sys.platform.startswith("linux") else 104
 
 TAP_RESULT = re.compile(r"^(not ok|ok) (\d+) - (.+)$")
+SUMMARY = re.compile(r"^# ktest: (PASS|FAIL): (\d+) passed, (\d+) skipped, (\d+) failed, of (\d+)$",
+                     re.MULTILINE)
+
+# The VGA text screen the kernel draws on under the BIOS: 80x25 cells of (character, attribute).
+VGA_TEXT, SCREEN_COLS, SCREEN_ROWS = 0xB8000, 80, 25
 
 
 # $QEMU overrides the emulator, e.g. a newer build for the x2APIC run.
@@ -123,7 +137,7 @@ def accel_args() -> list[str]:
     return ["-accel", "kvm", "-cpu", "host"]
 
 
-def qemu_command(image: Path, memory: str, extra: list[str]) -> list[str]:
+def qemu_command(image: Path, memory: str, extra: list[str], without: list[str]) -> list[str]:
     return [
         QEMU,
         "-m", memory,
@@ -131,8 +145,9 @@ def qemu_command(image: Path, memory: str, extra: list[str]) -> list[str]:
         "-no-reboot",
         "-display", "none",
         "-monitor", "none",
-        "-serial", "stdio",
-        "-device", "isa-debug-exit,iobase=0xf4,iosize=0x04",
+        "-serial", "none" if "serial" in without else "stdio",
+        *([] if "exit-device" in without else
+          ["-device", "isa-debug-exit,iobase=0xf4,iosize=0x04"]),
         # -snapshot: writes go to a temporary overlay, so concurrent runs of
         # one image never contend for its write lock and never modify it.
         "-snapshot",
@@ -208,6 +223,29 @@ class Qmp:
             keys = [{"type": "qcode", "data": k} for k in qcodes(ch)]
             self.command({"execute": "send-key", "arguments": {"keys": keys}})
 
+    def screen(self, scratch: Path) -> str:
+        """The VGA text screen as lines; a row filled to its last column runs on into the next."""
+        size = SCREEN_COLS * SCREEN_ROWS * 2
+        self.command({"execute": "pmemsave",
+                      "arguments": {"val": VGA_TEXT, "size": size, "filename": str(scratch)}})
+        chars = scratch.read_bytes()[::2].decode("cp437")
+        text = ""
+        for row in range(SCREEN_ROWS):
+            line = chars[row * SCREEN_COLS:(row + 1) * SCREEN_COLS]
+            text += line if line[-1] != " " else line.rstrip() + "\n"
+        return text
+
+
+def screen_problem(screen: str, patterns: list[str]) -> "str | None":
+    """Why `screen` does not show every pattern, in order; None if it does."""
+    pos = 0
+    for pattern in patterns:
+        m = re.compile(pattern, re.MULTILINE).search(screen, pos)
+        if not m:
+            return f"screen does not show /{pattern}/ (after offset {pos})"
+        pos = m.end()
+    return None
+
 
 def typing_steps(ap, args) -> list[tuple[re.Pattern, str]]:
     """Checks every --type-after/--type pair before QEMU starts; a bad one is a usage error."""
@@ -227,11 +265,15 @@ def typing_steps(ap, args) -> list[tuple[re.Pattern, str]]:
     return steps
 
 
-def run_typing(cmd: list[str], args, steps, workdir: Path):
-    """Runs QEMU while typing the --type steps. Returns (status, timed_out, out, err, problems)."""
+def run_interactive(cmd: list[str], args, steps, workdir: Path):
+    """
+    Runs QEMU while typing the --type steps, then until it exits or, for a run that halts,
+    until its screen shows every --screen-expect. Returns (status, timed_out, out, err,
+    problems, screen): status is None if the runner stopped QEMU.
+    """
     deadline = time.monotonic() + args.timeout
     qmp_path = str(workdir / "qmp.sock")
-    if args.input == "ps2":
+    if args.screen_expect or (steps and args.input == "ps2"):
         if len(qmp_path.encode()) >= SUN_PATH_MAX:
             sys.exit(f"run_tests: QMP socket path too long for AF_UNIX ({SUN_PATH_MAX - 1} bytes "
                      f"at most here): {qmp_path}; set TMPDIR to a shorter directory, e.g. /tmp")
@@ -249,8 +291,8 @@ def run_typing(cmd: list[str], args, steps, workdir: Path):
                threading.Thread(target=collect, args=(proc.stderr, err), daemon=True)]
     for t in readers:
         t.start()
-    problems, qmp, pos = [], None, 0
-    status, timed_out = None, False
+    problems, qmp, pos, screen = [], None, 0, ""
+    status, timed_out, halted = None, False, False
     try:
         for k, (regex, text) in enumerate(steps, 1):
             pattern = regex.pattern
@@ -282,7 +324,22 @@ def run_typing(cmd: list[str], args, steps, workdir: Path):
             except OSError as e:
                 problems.append(f"QEMU stopped taking input at step {k} ({e})")
                 break
-        if not problems:  # after a problem nothing more will come: do not wait out the timeout
+        # A run that ends halted: watch its screen. One that exits instead is judged by its status.
+        while not problems and args.screen_expect and proc.poll() is None:
+            if time.monotonic() > deadline:
+                raise subprocess.TimeoutExpired(cmd, args.timeout)
+            last = screen
+            try:
+                if qmp is None:
+                    qmp = Qmp(qmp_path, deadline)
+                screen = qmp.screen(workdir / "screen.bin")
+            except OSError:
+                continue  # QEMU is going away: the poll sees it
+            # Halted means done drawing: the same screen twice, a quarter second apart.
+            if halted := screen == last and screen_problem(screen, args.screen_expect) is None:
+                break
+            time.sleep(0.25)
+        if not problems and not halted:  # after a problem nothing more will come
             status = proc.wait(timeout=max(0.1, deadline - time.monotonic()))
     except subprocess.TimeoutExpired:
         timed_out = True
@@ -295,7 +352,7 @@ def run_typing(cmd: list[str], args, steps, workdir: Path):
             status = proc.wait()
     for t in readers:
         t.join(timeout=5)
-    return status, timed_out, bytes(out), bytes(err), problems
+    return None if halted else status, timed_out, bytes(out), bytes(err), problems, screen
 
 
 def parse_tap(lines: list[str]) -> tuple[int | None, list[tuple[bool, int, str]]]:
@@ -341,12 +398,23 @@ def main() -> int:
                     help="text to type (backslash escapes allowed); pairs with --type-after")
     ap.add_argument("--input", choices=["ps2", "serial"], default="ps2",
                     help="type on the PS/2 keyboard (QMP send-key) or into COM1")
+    ap.add_argument("--without", action="append", default=[], choices=["exit-device", "serial"],
+                    help="leave out QEMU's isa-debug-exit device, or COM1, as on a real PC")
+    ap.add_argument("--screen-expect", action="append", default=[], metavar="REGEX",
+                    help="regex the VGA text screen must show (in order) once the kernel has "
+                         "halted; needs --without exit-device; repeatable")
     ap.add_argument("qemu_args", nargs="*", help="extra QEMU arguments (after --)")
     args = ap.parse_args()
     if len(args.type_after) != len(args.type):
         ap.error("--type-after and --type come in pairs")
     if args.type and args.stdin_file:
         ap.error("--stdin-file and --type cannot be combined")
+    halts = "exit-device" in args.without
+    if halts != bool(args.screen_expect):
+        ap.error("--without exit-device and --screen-expect go together: a kernel that cannot "
+                 "exit QEMU halts, and the screen is how the runner sees it has finished")
+    if "serial" in args.without and not args.no_tap:
+        ap.error("--without serial needs --no-tap: there is no COM1 to read TAP from")
     steps = typing_steps(ap, args)
 
     args.log_dir.mkdir(parents=True, exist_ok=True)
@@ -354,13 +422,13 @@ def main() -> int:
     log_path = args.log_dir / f"{args.image.stem}-{args.memory}{suffix}.serial.log"
     workdir = Path(tempfile.mkdtemp(prefix="minios-qemu-"))
     start = time.monotonic()
-    typing_problems = []
+    typing_problems, screen = [], ""
     try:
         firmware = ovmf_drives(workdir) if args.uefi else []
-        cmd = qemu_command(args.image, args.memory, firmware + args.qemu_args)
-        if steps:
-            status, timed_out, output, stderr, typing_problems = run_typing(cmd, args, steps,
-                                                                            workdir)
+        cmd = qemu_command(args.image, args.memory, firmware + args.qemu_args, args.without)
+        if steps or halts:
+            status, timed_out, output, stderr, typing_problems, screen = run_interactive(
+                cmd, args, steps, workdir)
         else:
             try:
                 # COM1 receives: stray terminal input must not reach the guest.
@@ -384,10 +452,21 @@ def main() -> int:
     # Echo the run so CI logs are self-contained.
     for line in lines:
         print(f"  | {line}")
+    if halts:
+        log_path.with_suffix(".screen.txt").write_text(screen)
+        print("  the screen it halted with:")
+        for line in screen.splitlines():
+            print(f"  # {line}")
 
     problems = list(typing_problems)
     if timed_out:
         problems.append(f"timed out after {args.timeout:.0f}s")
+    elif halts:
+        if status is not None:
+            problems.append(f"QEMU exited with status {status}, where the kernel should have "
+                            "halted: crash or triple fault?")
+        if "KERNEL PANIC" in text + screen:  # a panic halts too
+            problems.append("the kernel panicked")
     elif args.expect_panic:
         if status != EXIT_FAILURE:
             problems.append(f"expected a panic (status {EXIT_FAILURE}), got status {status}")
@@ -395,7 +474,8 @@ def main() -> int:
         problems.append("kernel reported failure (QEMU_EXIT_FAILURE)")
     elif status != EXIT_SUCCESS:
         problems.append(f"QEMU exited with status {status}: crash or triple fault?")
-    if status not in (EXIT_SUCCESS, EXIT_FAILURE) and stderr.strip():
+    stopped = halts and status is None and not timed_out  # halted, and the runner ended it
+    if status not in (EXIT_SUCCESS, EXIT_FAILURE) and not stopped and stderr.strip():
         problems.append("QEMU stderr: " + stderr.decode("utf-8", errors="replace").strip())
 
     pos = 0
@@ -414,6 +494,8 @@ def main() -> int:
             problems.append("no TAP plan in output")
         elif len(results) != plan:
             problems.append(f"TAP plan announced {plan} tests, {len(results)} reported")
+    if halts and (screen_wrong := screen_problem(screen, args.screen_expect)):
+        problems.append(screen_wrong)
     failed = [name for ok, _, name in results if not ok]
     if failed:
         problems.append("failed tests: " + ", ".join(failed))
@@ -425,13 +507,23 @@ def main() -> int:
 
     skipped = sum(ok and "# SKIP" in name for ok, _, name in results)
     passed = sum(ok for ok, _, _ in results) - skipped
+    if not args.expect_panic and not args.no_tap and plan is not None:  # the kernel's own count
+        want = ("FAIL" if failed else "PASS", passed, skipped, len(failed), plan)
+        if not (m := SUMMARY.search(text)):
+            problems.append("no summary line ('# ktest: PASS: ... passed, ... of N')")
+        elif (m[1], *map(int, m.group(2, 3, 4, 5))) != want:
+            problems.append(f"summary line {m[0]!r} disagrees with the TAP results: "
+                            "{} {} passed, {} skipped, {} failed, of {}".format(*want))
+        elif failed and not re.search(rf"^# ktest: first failure: {re.escape(failed[0])}: ", text,
+                                      re.MULTILINE):
+            problems.append(f"the summary does not name the first failure, {failed[0]}")
     # On a FAIL the problems below say what happened; the summary must not claim success.
     if args.expect_panic:
         what = "expected a panic" if problems else "panicked as expected"
     elif args.no_tap:
-        checks = len(args.expect) + len(args.reject)
-        what = (f"{checks} expectations" if problems
-                else f"exited cleanly, {checks} expectations met")
+        checks = len(args.expect) + len(args.reject) + len(args.screen_expect)
+        ended = "halted" if halts else "exited cleanly"
+        what = f"{checks} expectations" if problems else f"{ended}, {checks} expectations met"
     else:
         what = f"{passed}/{plan or 0} passed ({skipped} skipped)"
     config = args.memory + (f", {' '.join(args.qemu_args)}" if args.qemu_args else "")

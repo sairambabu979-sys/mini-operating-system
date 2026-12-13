@@ -293,6 +293,7 @@ BADINITRD_IMG   := $(BUILD)/disk-badinitrd.img
 BENCH_IMG       := $(BUILD)/disk-bench.img
 HANG_IMG        := $(BUILD)/disk-selftest-hang.img
 TRIPLEFAULT_IMG := $(BUILD)/disk-selftest-triplefault.img
+PLANTED_IMG     := $(BUILD)/disk-ktest-planted.img
 
 # $(call bios_image,<image>,<command line>): a BIOS disk image of the same kernel.
 define bios_image
@@ -314,6 +315,7 @@ $(eval $(call bios_image,$(BADINIT_IMG),init=no-such-prog exit-after-init))
 $(eval $(call bios_image,$(BENCH_IMG),bench))
 $(eval $(call bios_image,$(HANG_IMG),selftest=hang))
 $(eval $(call bios_image,$(TRIPLEFAULT_IMG),selftest=triplefault))
+$(eval $(call bios_image,$(PLANTED_IMG),ktest ktest-plant-failure))
 
 # Without an initrd, and with one that is not an archive (the kernel ELF): both must panic
 # saying so, since init lives in the initrd.
@@ -388,7 +390,7 @@ $(DISK_IMG): $(STAGE1) $(STAGE2) $(KERNEL_STRIPPED) $(INITRD) tools/mkimage.py $
 
 .PHONY: all
 all: $(DISK_IMG) $(TEST_IMG) $(TEST_NOAPIC_IMG) $(TEST_NOHPET_IMG) $(TEST_QUIET_IMG) $(PANIC_IMG) $(DEMO_IMG) $(BENCH_IMG) \
-	$(HANG_IMG) $(TRIPLEFAULT_IMG) $(UEFI_IMG) $(UEFI_TEST_IMG) $(UEFI_DEMO_IMG) $(A20_IMGS) \
+	$(HANG_IMG) $(TRIPLEFAULT_IMG) $(PLANTED_IMG) $(UEFI_IMG) $(UEFI_TEST_IMG) $(UEFI_DEMO_IMG) $(A20_IMGS) \
 	$(SHELL_IMG) $(BADINIT_IMG) $(UEFI_SHELL_IMG) $(NOINITRD_IMG) $(BADINITRD_IMG) $(KERNEL_ELF) \
 	$(INITRD)
 
@@ -512,11 +514,12 @@ A20_EXPECT      := $(if $(filter kvm,$(QEMU_ACCEL)),$(A20_STUCK_ON),$(A20_OFF_TH
 X10  := xxxxxxxxxx
 X100 := $(X10)$(X10)$(X10)$(X10)$(X10)$(X10)$(X10)$(X10)$(X10)$(X10)
 qemu-test: $(TEST_IMG) $(TEST_NOAPIC_IMG) $(TEST_NOHPET_IMG) $(TEST_QUIET_IMG) $(PANIC_IMG) $(DEMO_IMG) $(BENCH_IMG) $(HANG_IMG) \
-	  $(TRIPLEFAULT_IMG) $(UEFI_TEST_IMG) $(UEFI_DEMO_IMG) $(A20_IMGS) $(SHELL_IMG) $(BADINIT_IMG) \
+	  $(TRIPLEFAULT_IMG) $(PLANTED_IMG) $(UEFI_TEST_IMG) $(UEFI_DEMO_IMG) $(A20_IMGS) $(SHELL_IMG) $(BADINIT_IMG) \
 	  $(NOINITRD_IMG) $(BADINITRD_IMG) \
 	  $(UEFI_SHELL_IMG)
 	$(Q)$(PYTHON) tests/qemu/check_runner.py --hang-image $(HANG_IMG) \
-	  --triplefault-image $(TRIPLEFAULT_IMG) --clean-image $(DEMO_IMG) --log-dir $(BUILD)/logs
+	  --triplefault-image $(TRIPLEFAULT_IMG) --clean-image $(DEMO_IMG) \
+	  --planted-image $(PLANTED_IMG) --panic-image $(BADINIT_IMG) --log-dir $(BUILD)/logs
 	$(Q)$(PYTHON) tests/qemu/run_tests.py --image $(TEST_IMG) --log-dir $(BUILD)/logs --skips 1 \
 	  --expect '^cpu: .* hypervisor=$(QEMU_SIGNATURE)$$' --expect 'calibrated against the HPET' \
 	  --expect '^input: PS/2 keyboard on IRQ 1, 8042 config 0x[0-9a-f]+ -> 0x61$$' \
@@ -531,6 +534,17 @@ qemu-test: $(TEST_IMG) $(TEST_NOAPIC_IMG) $(TEST_NOHPET_IMG) $(TEST_QUIET_IMG) $
 	  --expect '^input: COM1 receive on IRQ 4$$' -- -machine pc,i8042=off
 	$(Q)$(PYTHON) tests/qemu/run_tests.py --image $(TEST_IMG) --log-dir $(BUILD)/logs --skips 1 \
 	  --memory 4G --expect 'calibrated against the HPET'
+	@# As on a real PC: no isa-debug-exit, so the kernel halts with its summary on screen;
+	@# then with no COM1 and no 8042 either, every test that needs one must skip, not fail.
+	$(Q)$(PYTHON) tests/qemu/run_tests.py --image $(TEST_IMG) --log-dir $(BUILD)/logs --skips 1 \
+	  --log-suffix noexit --without exit-device \
+	  --screen-expect '^# ktest: minios [0-9.]+ \($(CONFIG) build\), BIOS, .+$$' \
+	  --screen-expect '^# ktest: PASS: [0-9]+ passed, 1 skipped, 0 failed, of [0-9]+$$' \
+	  --screen-expect '^# ktest: done, halted \(no QEMU exit device\); power off to restart$$'
+	$(Q)$(PYTHON) tests/qemu/run_tests.py --image $(TEST_IMG) --log-dir $(BUILD)/logs --no-tap \
+	  --log-suffix hardware --without exit-device --without serial \
+	  --screen-expect '^# ktest: PASS: [0-9]+ passed, 11 skipped, 0 failed, of [0-9]+$$' \
+	  --screen-expect '^# ktest: done, halted' -- -machine pc,i8042=off
 	$(Q)$(PYTHON) tests/qemu/run_tests.py --image $(TEST_IMG) --log-dir $(BUILD)/logs --skips 3 \
 	  --log-suffix nohpet --expect 'calibrated against the PIT' -- -machine pc,hpet=off
 	$(Q)$(PYTHON) tests/qemu/run_tests.py --image $(TEST_IMG) --log-dir $(BUILD)/logs --skips 4 \

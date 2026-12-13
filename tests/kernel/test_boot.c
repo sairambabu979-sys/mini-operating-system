@@ -9,6 +9,7 @@
 #include <core/boot.h>
 #include <core/ktest.h>
 #include <core/sections.h>
+#include <lib/cmdline.h>
 #include <lib/string.h>
 
 KTEST(boot_info_is_valid)
@@ -20,6 +21,17 @@ KTEST(boot_info_is_valid)
     KEXPECT(bi->mmap_count > 0 && bi->mmap_count <= BOOT_MMAP_MAX);
     KEXPECT(strnlen(bi->cmdline, BOOT_CMDLINE_MAX) < BOOT_CMDLINE_MAX);
     KEXPECT(bi->loader == BOOT_LOADER_BIOS || bi->loader == BOOT_LOADER_UEFI);
+}
+
+/*
+ * Fails only when the command line asks it to ("ktest-plant-failure"), so
+ * that check_runner.py can see a failed run reported in full: the TAP
+ * line, the runner's verdict, and the summary's first failure on screen.
+ */
+KTEST(planted_failure_when_asked)
+{
+    if (cmdline_has_flag(boot_info_get()->cmdline, "ktest-plant-failure"))
+        KEXPECT_EQ(1 + 1, 3);
 }
 
 /*
