@@ -448,7 +448,8 @@ debug: $(DISK_IMG) $(KERNEL_ELF)
 HOST_TEST_KERNEL_SRCS := kernel/lib/string.c kernel/lib/printf.c kernel/lib/cmdline.c \
 	kernel/mm/memmap.c kernel/mm/buddy.c kernel/proc/elf.c kernel/acpi/tables.c \
 	kernel/lib/textgrid.c kernel/lib/fbrender.c kernel/lib/font8x8.c kernel/lib/kbdmap.c \
-	kernel/lib/tar.c kernel/fs/tarfs.c kernel/fs/tmpfs.c kernel/drivers/serial.c
+	kernel/lib/tar.c kernel/fs/tarfs.c kernel/fs/tmpfs.c kernel/drivers/serial.c \
+	kernel/drivers/i8042.c
 HOST_TEST_USER_SRCS   := user/lib/lineedit.c
 HOST_TEST_SRCS        := $(sort $(wildcard tests/host/*.c))
 HOST_TEST_BIN         := $(BUILD)/tests/host/run_host_tests
@@ -488,6 +489,8 @@ gdb-test: $(DISK_IMG) $(KERNEL_ELF)
 
 # Drivers whose port I/O the host tests model: tests/host/platform/arch/ comes first.
 $(BUILD)/host/kernel/drivers/serial.o: HOST_CFLAGS += -Itests/host/platform
+# The 8042 driver's TSC is the model's too (platform/core/time.h), so the platform comes first.
+$(BUILD)/host/kernel/drivers/i8042.o: HOST_CFLAGS := -Itests/host/platform $(HOST_CFLAGS)
 
 # The tar reader's tests also read the initrd the build makes.
 $(BUILD)/host/tests/host/test_tar.o: HOST_CFLAGS += -DINITRD_PATH='"$(INITRD)"'

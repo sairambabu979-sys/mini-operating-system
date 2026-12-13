@@ -410,8 +410,8 @@ KTEST(kbd_scancodes_reach_the_queue_through_irq1)
 {
     static const u8 hi[] = {0x2A, 0x23, 0xA3, 0xAA, 0x17, 0x97, 0x1C, 0x9C}; /* H, i, Enter */
 
-    if (!input_have_kbd())
-        KTEST_SKIP("no 8042");
+    if (input_test_kbd_unusable())
+        KTEST_SKIP(input_test_kbd_unusable());
     input_test_flush();
     u64 irqs = irq_count(1);
 
@@ -425,8 +425,8 @@ KTEST(kbd_types_every_printable_character)
     static char want[sizeof(test_keys) / sizeof(test_keys[0]) + 1];
     usize n = 0;
 
-    if (!input_have_kbd())
-        KTEST_SKIP("no 8042");
+    if (input_test_kbd_unusable())
+        KTEST_SKIP(input_test_kbd_unusable());
     input_test_flush();
     for (usize i = 0; i < sizeof(test_keys) / sizeof(test_keys[0]); i++) {
         const struct test_key *k = &test_keys[i];
@@ -470,8 +470,8 @@ KTEST(kbd_byte_left_pending_while_masked_is_recovered)
     static const u8 rest[] = {0x9E, 0x30, 0xB0, 0x1C, 0x9C}; /* a's break, b, Enter */
     struct input_stats st;
 
-    if (!input_have_kbd())
-        KTEST_SKIP("no 8042");
+    if (input_test_kbd_unusable())
+        KTEST_SKIP(input_test_kbd_unusable());
     input_test_flush();
     input_get_stats(&st);
     u64 before = st.scancodes;
@@ -502,8 +502,8 @@ KTEST(kbd_control_and_extended_keys)
         0x1E, 0x9E,                         /* a */
     };
 
-    if (!input_have_kbd())
-        KTEST_SKIP("no 8042");
+    if (input_test_kbd_unusable())
+        KTEST_SKIP(input_test_kbd_unusable());
     input_test_flush();
     KEXPECT(type_codes(codes, sizeof(codes)));
     expect_queued("\x03\na");
@@ -518,8 +518,8 @@ KTEST(com1_bytes_reach_the_queue_through_irq4)
 {
     struct input_stats st;
 
-    if (!input_have_com1())
-        KTEST_SKIP("no COM1 receive");
+    if (input_test_com1_unusable())
+        KTEST_SKIP(input_test_com1_unusable());
     input_test_flush();
     input_get_stats(&st);
     u64 before = st.com1_bytes, irqs = irq_count(4);
@@ -543,8 +543,8 @@ KTEST(com1_takes_a_full_fifo_in_order)
                                  '7', '8', '9', 'a', 'b', 'c', 'd'}; /* no NUL: newer clang warns */
     struct input_stats st;
 
-    if (!input_have_com1())
-        KTEST_SKIP("no COM1 receive");
+    if (input_test_com1_unusable())
+        KTEST_SKIP(input_test_com1_unusable());
     input_test_flush();
     input_get_stats(&st);
     u64 before = st.com1_bytes;
@@ -564,8 +564,8 @@ KTEST(com1_irq_wakes_a_blocked_reader)
 {
     static struct reader r;
 
-    if (!input_have_com1())
-        KTEST_SKIP("no COM1 receive");
+    if (input_test_com1_unusable())
+        KTEST_SKIP(input_test_com1_unusable());
     input_test_flush();
     u64 before = sleeps();
 
@@ -589,8 +589,8 @@ KTEST(com1_drain_takes_all_and_stops_at_its_cap)
     u8 buf[16];
     bool more, dead;
 
-    if (!input_have_com1())
-        KTEST_SKIP("no COM1 receive");
+    if (input_test_com1_unusable())
+        KTEST_SKIP(input_test_com1_unusable());
     irq_mask(4);
     KEXPECT(serial_test_loopback_inject((const u8 *)"0123456789", 10));
     KEXPECT_EQ(serial_rx_drain(buf, 4, &more, &dead), 4);
@@ -615,8 +615,8 @@ KTEST(com1_error_seen_by_transmit_polling_drops_the_byte)
     u8 buf[4];
     bool more, dead;
 
-    if (!input_have_com1())
-        KTEST_SKIP("no COM1 receive");
+    if (input_test_com1_unusable())
+        KTEST_SKIP(input_test_com1_unusable());
     irq_mask(4);
     serial_rx_get_stats(&before);
     KEXPECT(serial_test_loopback_inject((const u8 *)"!", 1));
