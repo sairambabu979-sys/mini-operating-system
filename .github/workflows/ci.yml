@@ -91,9 +91,6 @@ jobs:
             clang lld llvm nasm gcc make python3 qemu-system-x86 ovmf mtools gdb
       - name: Build
         run: make -j"$(nproc)" CONFIG=${{ matrix.config }}
-      - name: Survey every run past failures (temporary)
-        continue-on-error: true
-        run: make -i qemu-test gdb-test CONFIG=${{ matrix.config }} 2>&1 | grep -vE '^  [|#] '
       - name: Test under KVM
         run: make test CONFIG=${{ matrix.config }}
       - name: Upload logs
