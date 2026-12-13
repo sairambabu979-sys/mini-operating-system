@@ -44,7 +44,4 @@ struct cpu_features {
 void cpu_detect_features(void);
 const struct cpu_features *cpu_features(void);
 
-/* The CPU's brand string, without leading spaces; its vendor if it has none. */
-const char *cpu_brand(void);
-
 #endif /* MINIOS_ARCH_CPUID_H */

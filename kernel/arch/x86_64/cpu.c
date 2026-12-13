@@ -65,16 +65,7 @@ void cpu_detect_features(void)
             features.vendor, features.phys_addr_bits, features.virt_addr_bits, features.nx,
             features.pge, features.page_1g, features.smep, features.smap, features.apic,
             features.x2apic, features.hypervisor[0] ? features.hypervisor : "none");
-    pr_info("%s\n", cpu_brand());
-}
-
-const char *cpu_brand(void)
-{
-    const char *s = features.brand;
-
-    while (*s == ' ') /* Intel pads it on the left */
-        s++;
-    return *s ? s : features.vendor;
+    pr_info("%s\n", features.brand);
 }
 
 const struct cpu_features *cpu_features(void)

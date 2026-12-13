@@ -55,7 +55,7 @@ static void print_summary(int total, int failed, int skipped)
     const struct boot_info *bi = boot_info_get();
 
     kprintf("# ktest: %s %s (%s build), %s, %s\n", MINIOS_NAME, MINIOS_VERSION, MINIOS_BUILD,
-            bi->loader == BOOT_LOADER_UEFI ? "UEFI" : "BIOS", cpu_brand());
+            bi->loader == BOOT_LOADER_UEFI ? "UEFI" : "BIOS", cpu_features()->brand);
     kprintf("# ktest: %s: %d passed, %d skipped, %d failed, of %d\n", failed ? "FAIL" : "PASS",
             total - failed - skipped, skipped, failed, total);
     if (failed)
