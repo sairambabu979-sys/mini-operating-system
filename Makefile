@@ -11,6 +11,7 @@
 #   make check           check-format + lint + test for one CONFIG (gate commits on it);
 #                        CI runs it for debug and release, plus make test-x2apic
 #   make test-x2apic     the suite in x2APIC mode; needs QEMU >= 9.0 (QEMU=/path/to/binary)
+#   make usb-image       the hardware self-test for a USB stick, BIOS and UEFI (docs/hardware.md)
 #   make lint            clang-tidy over kernel sources
 #   make format          reformat all C sources in place
 #   make check-format    fail if any C source is not clang-formatted
@@ -376,6 +377,20 @@ $(eval $(call uefi_image,$(UEFI_TEST_IMG),ktest))
 $(eval $(call uefi_image,$(UEFI_DEMO_IMG),exit-after-init))
 $(eval $(call uefi_image,$(UEFI_SHELL_IMG),init=sh exit-after-init))
 
+# The boot kit (docs/hardware.md): the in-kernel tests on a USB stick for a real PC. One
+# hybrid image: the BIOS runs stage 1 from its MBR, UEFI firmware the loader from its EFI
+# system partition (disk-uefi-ktest.img, as partition 2).
+USB_IMG := $(BUILD)/usb-ktest.img
+
+$(USB_IMG): $(STAGE1) $(STAGE2) $(KERNEL_STRIPPED) $(INITRD) $(UEFI_TEST_IMG) tools/mkimage.py
+	$(call msg,IMAGE,$@)
+	$(Q)$(PYTHON) tools/mkimage.py --stage1 $(STAGE1) --stage2 $(STAGE2) \
+	  --kernel $(KERNEL_STRIPPED) --initrd $(INITRD) --cmdline "ktest" --esp $(UEFI_TEST_IMG) -o $@
+
+.PHONY: usb-image
+usb-image: $(USB_IMG)
+	@echo "$(USB_IMG): write it to a USB stick (docs/hardware.md)"
+
 # The run image embeds $(CMDLINE); this stamp changes only when it does.
 CMDLINE_STAMP := $(BUILD)/cmdline.stamp
 $(shell mkdir -p $(BUILD) && { printf '%s' '$(CMDLINE)' | cmp -s - $(CMDLINE_STAMP) || \
@@ -392,7 +407,7 @@ $(DISK_IMG): $(STAGE1) $(STAGE2) $(KERNEL_STRIPPED) $(INITRD) tools/mkimage.py $
 all: $(DISK_IMG) $(TEST_IMG) $(TEST_NOAPIC_IMG) $(TEST_NOHPET_IMG) $(TEST_QUIET_IMG) $(PANIC_IMG) $(DEMO_IMG) $(BENCH_IMG) \
 	$(HANG_IMG) $(TRIPLEFAULT_IMG) $(PLANTED_IMG) $(UEFI_IMG) $(UEFI_TEST_IMG) $(UEFI_DEMO_IMG) $(A20_IMGS) \
 	$(SHELL_IMG) $(BADINIT_IMG) $(UEFI_SHELL_IMG) $(NOINITRD_IMG) $(BADINITRD_IMG) $(KERNEL_ELF) \
-	$(INITRD)
+	$(INITRD) $(USB_IMG)
 
 # --------------------------------------------------------------------------
 # Running
@@ -519,7 +534,7 @@ X100 := $(X10)$(X10)$(X10)$(X10)$(X10)$(X10)$(X10)$(X10)$(X10)$(X10)
 qemu-test: $(TEST_IMG) $(TEST_NOAPIC_IMG) $(TEST_NOHPET_IMG) $(TEST_QUIET_IMG) $(PANIC_IMG) $(DEMO_IMG) $(BENCH_IMG) $(HANG_IMG) \
 	  $(TRIPLEFAULT_IMG) $(PLANTED_IMG) $(UEFI_TEST_IMG) $(UEFI_DEMO_IMG) $(A20_IMGS) $(SHELL_IMG) $(BADINIT_IMG) \
 	  $(NOINITRD_IMG) $(BADINITRD_IMG) \
-	  $(UEFI_SHELL_IMG)
+	  $(UEFI_SHELL_IMG) $(USB_IMG)
 	$(Q)$(PYTHON) tests/qemu/check_runner.py --hang-image $(HANG_IMG) \
 	  --triplefault-image $(TRIPLEFAULT_IMG) --clean-image $(DEMO_IMG) \
 	  --planted-image $(PLANTED_IMG) --panic-image $(BADINIT_IMG) --log-dir $(BUILD)/logs
@@ -699,6 +714,17 @@ qemu-test: $(TEST_IMG) $(TEST_NOAPIC_IMG) $(TEST_NOHPET_IMG) $(TEST_QUIET_IMG) $
 	  --expect 'minios-efi: no usable framebuffer \(no linear framebuffer \(Blt only\)\)' \
 	  --expect 'screen: no framebuffer from the loader: no screen console' \
 	  --expect 'init exited with status 0' -- -vga none -device virtio-gpu-pci
+	@# The boot kit's image, from a USB stick on xHCI: SeaBIOS boots its MBR, OVMF its EFI
+	@# system partition; and under the BIOS as on a real PC, with the summary on screen.
+	$(Q)$(PYTHON) tests/qemu/run_tests.py --image $(USB_IMG) --usb --log-dir $(BUILD)/logs \
+	  --log-suffix bios --skips 1 --expect 'calibrated against the HPET' --expect '^loader: BIOS$$'
+	$(Q)$(PYTHON) tests/qemu/run_tests.py --image $(USB_IMG) --usb --uefi --log-dir $(BUILD)/logs \
+	  --log-suffix uefi --skips 1 --expect 'calibrated against the HPET' --expect '^loader: UEFI$$'
+	$(Q)$(PYTHON) tests/qemu/run_tests.py --image $(USB_IMG) --usb --log-dir $(BUILD)/logs --no-tap \
+	  --log-suffix hardware --without exit-device --without serial \
+	  --screen-expect '^# ktest: minios [0-9.]+ \($(CONFIG) build\), BIOS, .+$$' \
+	  --screen-expect '^# ktest: PASS: [0-9]+ passed, 11 skipped, 0 failed, of [0-9]+$$' \
+	  --screen-expect '^# ktest: done, halted' -- -machine pc,i8042=off
 	$(Q)$(PYTHON) tests/qemu/run_tests.py --image $(BENCH_IMG) --log-dir $(BUILD)/logs --no-tap \
 	  --expect 'bench: context switch' --expect 'bench: syscall round trip' \
 	  --expect 'user benchmark exit 0'

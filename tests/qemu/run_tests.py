@@ -137,7 +137,12 @@ def accel_args() -> list[str]:
     return ["-accel", "kvm", "-cpu", "host"]
 
 
-def qemu_command(image: Path, memory: str, extra: list[str], without: list[str]) -> list[str]:
+def qemu_command(image: Path, memory: str, extra: list[str], without: list[str],
+                 usb: bool = False) -> list[str]:
+    # A USB stick on an xHCI controller, as the boot kit is used, or the usual IDE disk.
+    disk = (["-drive", f"if=none,id=stick,file={image},format=raw", "-device", "qemu-xhci",
+             "-device", "usb-storage,drive=stick,bootindex=0"] if usb else
+            ["-drive", f"file={image},format=raw,if=ide"])
     return [
         QEMU,
         "-m", memory,
@@ -151,7 +156,7 @@ def qemu_command(image: Path, memory: str, extra: list[str], without: list[str])
         # -snapshot: writes go to a temporary overlay, so concurrent runs of
         # one image never contend for its write lock and never modify it.
         "-snapshot",
-        "-drive", f"file={image},format=raw,if=ide",
+        *disk,
         *extra,
     ]
 
@@ -376,6 +381,8 @@ def main() -> int:
     ap.add_argument("--timeout", type=float, default=60.0)
     ap.add_argument("--memory", default="128M", help="guest RAM, e.g. 128M or 4G")
     ap.add_argument("--uefi", action="store_true", help="boot through OVMF instead of the BIOS")
+    ap.add_argument("--usb", action="store_true",
+                    help="attach the image as a USB stick (xHCI) instead of an IDE disk")
     ap.add_argument("--log-dir", type=Path, default=Path("build/logs"))
     ap.add_argument("--log-suffix", default="",
                     help="distinguishes the log of a run with different QEMU arguments")
@@ -425,7 +432,8 @@ def main() -> int:
     typing_problems, screen = [], ""
     try:
         firmware = ovmf_drives(workdir) if args.uefi else []
-        cmd = qemu_command(args.image, args.memory, firmware + args.qemu_args, args.without)
+        cmd = qemu_command(args.image, args.memory, firmware + args.qemu_args, args.without,
+                           args.usb)
         if steps or halts:
             status, timed_out, output, stderr, typing_problems, screen = run_interactive(
                 cmd, args, steps, workdir)
