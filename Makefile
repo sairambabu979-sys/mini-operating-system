@@ -7,6 +7,7 @@
 #                        QEMU_DISPLAY=gtk to see the screen console too)
 #   make debug           same, halted at reset waiting for gdb on :1234
 #   make test            host unit tests, binary checks, in-kernel tests under QEMU
+#                        (QEMU_ACCEL=kvm: every guest under KVM, -cpu host; needs /dev/kvm)
 #   make check           check-format + lint + test for one CONFIG (gate commits on it);
 #                        CI runs it for debug and release, plus make test-x2apic
 #   make test-x2apic     the suite in x2APIC mode; needs QEMU >= 9.0 (QEMU=/path/to/binary)
@@ -500,6 +501,10 @@ host-test: $(HOST_TEST_BIN) $(INITRD)
 # by PIT channel 2 (no HPET table), APICs with no PIT at all (as on platforms
 # that gate it off), no reference clock at all (must panic, not hang), and the
 # legacy 8259 + PIT ("noapic").
+# QEMU_ACCEL=kvm (CI's kvm job) runs every guest under KVM on the host CPU; see run_tests.py.
+QEMU_CPU := $(if $(filter kvm,$(QEMU_ACCEL)),host,max)
+# What the guest sees at CPUID 0x40000000: the first run proves which accelerator ran it.
+QEMU_SIGNATURE := $(if $(filter kvm,$(QEMU_ACCEL)),KVMKVMKVM,TCGTCGTCGTCG)
 X10  := xxxxxxxxxx
 X100 := $(X10)$(X10)$(X10)$(X10)$(X10)$(X10)$(X10)$(X10)$(X10)$(X10)
 qemu-test: $(TEST_IMG) $(TEST_NOAPIC_IMG) $(TEST_NOHPET_IMG) $(TEST_QUIET_IMG) $(PANIC_IMG) $(DEMO_IMG) $(BENCH_IMG) $(HANG_IMG) \
@@ -509,7 +514,7 @@ qemu-test: $(TEST_IMG) $(TEST_NOAPIC_IMG) $(TEST_NOHPET_IMG) $(TEST_QUIET_IMG) $
 	$(Q)$(PYTHON) tests/qemu/check_runner.py --hang-image $(HANG_IMG) \
 	  --triplefault-image $(TRIPLEFAULT_IMG) --clean-image $(DEMO_IMG) --log-dir $(BUILD)/logs
 	$(Q)$(PYTHON) tests/qemu/run_tests.py --image $(TEST_IMG) --log-dir $(BUILD)/logs --skips 1 \
-	  --expect 'calibrated against the HPET' \
+	  --expect '^cpu: .* hypervisor=$(QEMU_SIGNATURE)$$' --expect 'calibrated against the HPET' \
 	  --expect '^input: PS/2 keyboard on IRQ 1, 8042 config 0x[0-9a-f]+ -> 0x61$$' \
 	  --expect '^input: COM1 receive on IRQ 4$$' --reject 'WARNING: (i8042|input): '
 	$(Q)$(PYTHON) -c 'import sys; sys.stdout.buffer.write(bytes(range(240)))' > $(BUILD)/typeahead.bin
@@ -540,7 +545,7 @@ qemu-test: $(TEST_IMG) $(TEST_NOAPIC_IMG) $(TEST_NOHPET_IMG) $(TEST_QUIET_IMG) $
 	  --log-suffix nolapic --expect '^cpu: .* apic=0 ' \
 	  --expect '^irq: using the 8259 PIC \(the CPU has no local APIC\)$$' \
 	  --expect '^time: tick: PIT at 1000 Hz .*calibrated against the HPET$$' \
-	  --reject '^lapic: ' --reject '^ioapic: ' -- -cpu max,-apic
+	  --reject '^lapic: ' --reject '^ioapic: ' -- -cpu $(QEMU_CPU),-apic
 	$(Q)$(PYTHON) tests/qemu/run_tests.py --image $(DEMO_IMG) --log-dir $(BUILD)/logs --no-tap \
 	  --log-suffix noacpi --expect 'acpi: no RSDP found' \
 	  --expect 'irq: using the 8259 PIC \(no MADT\)' \
@@ -627,7 +632,7 @@ qemu-test: $(TEST_IMG) $(TEST_NOAPIC_IMG) $(TEST_NOHPET_IMG) $(TEST_QUIET_IMG) $
 	  --log-suffix ps2-8259 --type-after '^sh> ' --type 'hello\n' --type-after '^sh> ' --type '\x04' \
 	  --expect '^irq: using the 8259 PIC \(the CPU has no local APIC\)$$' \
 	  --expect '^input: PS/2 keyboard' --expect '^\[exit 42\]$$' --expect 'init exited with status 0' \
-	  --reject '^sh> \nsh> ' -- -cpu max,-apic
+	  --reject '^sh> \nsh> ' -- -cpu $(QEMU_CPU),-apic
 	$(Q)$(PYTHON) tests/qemu/run_tests.py --image $(BADINIT_IMG) --log-dir $(BUILD)/logs --expect-panic \
 	  --expect "cannot start init 'no-such-prog': -2"
 	$(Q)$(PYTHON) tests/qemu/run_tests.py --image $(NOINITRD_IMG) --log-dir $(BUILD)/logs --expect-panic \

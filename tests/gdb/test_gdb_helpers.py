@@ -15,6 +15,9 @@ import sys
 import time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "qemu"))
+from run_tests import QEMU, accel_args  # noqa: E402  (the shared QEMU and $QEMU_ACCEL choice)
+
 
 def free_port() -> int:
     with socket.socket() as s:
@@ -40,7 +43,7 @@ def main() -> int:
 
     port = free_port()
     qemu = subprocess.Popen(
-        ["qemu-system-x86_64", "-m", "128M", "-cpu", "max", "-display", "none", "-monitor",
+        [QEMU, "-m", "128M", *accel_args(), "-display", "none", "-monitor",
          "none", "-serial", "null", "-snapshot", "-drive", f"file={args.image},format=raw",
          "-gdb", f"tcp:127.0.0.1:{port}", "-S"],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

@@ -22,7 +22,7 @@ import tempfile
 import time
 from pathlib import Path
 
-QEMU = os.environ.get("QEMU") or "qemu-system-x86_64"
+from run_tests import QEMU, accel_args
 EXIT_SUCCESS = 33  # (QEMU_EXIT_SUCCESS << 1) | 1
 
 
@@ -37,7 +37,7 @@ def main() -> int:
     sock_dir = tempfile.mkdtemp(prefix="bootkey-")  # AF_UNIX paths must stay short
     sock = os.path.join(sock_dir, "m.sock")
     qemu = subprocess.Popen(
-        [QEMU, "-m", "128M", "-cpu", "max", "-no-reboot", "-display", "none",
+        [QEMU, "-m", "128M", *accel_args(), "-no-reboot", "-display", "none",
          "-serial", f"file:{log}", "-monitor", f"unix:{sock},server=on,wait=off",
          "-device", "isa-debug-exit,iobase=0xf4,iosize=0x04", "-snapshot",
          "-drive", f"file={args.image},format=raw,if=ide"], stdin=subprocess.DEVNULL)

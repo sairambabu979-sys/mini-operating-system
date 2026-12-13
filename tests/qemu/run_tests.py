@@ -104,12 +104,30 @@ TAP_RESULT = re.compile(r"^(not ok|ok) (\d+) - (.+)$")
 # $QEMU overrides the emulator, e.g. a newer build for the x2APIC run.
 QEMU = os.environ.get("QEMU") or "qemu-system-x86_64"
 
+# $QEMU_ACCEL=kvm runs every guest under KVM on the host's own CPU; tcg (the default) emulates
+# QEMU's "max" CPU. There is no fallback: under kvm, a host without a usable /dev/kvm is an error.
+ACCEL = os.environ.get("QEMU_ACCEL") or "tcg"
+KVM_DEVICE = Path("/dev/kvm")
+
+
+def accel_args() -> list[str]:
+    """-accel and -cpu for $QEMU_ACCEL; exits with the reason if it cannot be had."""
+    if ACCEL == "tcg":
+        return ["-accel", "tcg", "-cpu", "max"]
+    if ACCEL != "kvm":
+        sys.exit(f"run_tests: QEMU_ACCEL={ACCEL}: want tcg or kvm")
+    if not os.access(KVM_DEVICE, os.R_OK | os.W_OK):
+        sys.exit(f"run_tests: QEMU_ACCEL=kvm, but {KVM_DEVICE} is missing or not readable and "
+                 "writable by this user: this host cannot run the suite under KVM "
+                 "(there is no fallback to TCG)")
+    return ["-accel", "kvm", "-cpu", "host"]
+
 
 def qemu_command(image: Path, memory: str, extra: list[str]) -> list[str]:
     return [
         QEMU,
         "-m", memory,
-        "-cpu", "max",
+        *accel_args(),
         "-no-reboot",
         "-display", "none",
         "-monitor", "none",
