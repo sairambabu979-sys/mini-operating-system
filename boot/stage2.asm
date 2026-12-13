@@ -21,12 +21,13 @@
 ;                                         or would reach 4 GiB
 ;   !K  bad stage-2 header             !D  disk read failed
 ;   !F  kernel is not a valid ELF64    !P  bad program header
-;   !a  (A20 test builds) A20 could not be turned off
 ;
 ; A20 test builds (-DA20_SELFTEST=bios|kbc|fast) first turn A20 off, then
 ; may turn it back on by that one method only, and say so on COM1.
 ; SeaBIOS hands over with A20 already on, so without them none of the
-; three methods would ever run under test.
+; three methods would ever run under test. Where A20 cannot be turned off
+; (KVM, which has no A20 gate, and many newer PCs) they say that instead,
+; and boot on.
 
 %include "layout.inc"
 %include "asm-offsets.inc"
@@ -127,10 +128,6 @@ err_header: mov al, 'K'
             jmp fail16
 err_disk:   mov al, 'D'
             jmp fail16
-%ifdef A20_SELFTEST
-err_a20_off: mov al, 'a'
-            jmp fail16
-%endif
 
 ; Prints "!<AL>" and halts forever.
 fail16:
@@ -201,7 +198,11 @@ enable_a20:
 %ifdef A20_SELFTEST
     call    a20_force_off
     call    a20_check
-    jnz     err_a20_off             ; still on: the test would prove nothing
+    jz      .off                    ; off: only the method under test may turn it on
+    mov     si, a20_always_on_msg   ; nothing to prove: say so
+    call    puts
+    ret
+.off:
 %endif
     call    a20_check
     jnz     .done
@@ -261,6 +262,7 @@ puts:
 
 %defstr A20_METHOD A20_SELFTEST
 a20_selftest_msg: db 13, 10, "A20 test: off, then on by ", A20_METHOD, 13, 10, 0
+a20_always_on_msg: db 13, 10, "A20 test: A20 cannot be turned off here; ", A20_METHOD, " not tested", 13, 10, 0
 %endif
 
 ; a20_check: ZF=0 if A20 is enabled, ZF=1 if addresses wrap at 1 MiB.

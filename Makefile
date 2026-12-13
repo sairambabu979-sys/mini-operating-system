@@ -505,6 +505,10 @@ host-test: $(HOST_TEST_BIN) $(INITRD)
 QEMU_CPU := $(if $(filter kvm,$(QEMU_ACCEL)),host,max)
 # What the guest sees at CPUID 0x40000000: the first run proves which accelerator ran it.
 QEMU_SIGNATURE := $(if $(filter kvm,$(QEMU_ACCEL)),KVMKVMKVM,TCGTCGTCGTCG)
+# KVM has no A20 gate: the A20 test builds must find A20 stuck on, and say so.
+A20_OFF_THEN_ON := A20 test: off, then on by $$m
+A20_STUCK_ON    := A20 test: A20 cannot be turned off here; $$m not tested
+A20_EXPECT      := $(if $(filter kvm,$(QEMU_ACCEL)),$(A20_STUCK_ON),$(A20_OFF_THEN_ON))
 X10  := xxxxxxxxxx
 X100 := $(X10)$(X10)$(X10)$(X10)$(X10)$(X10)$(X10)$(X10)$(X10)$(X10)
 qemu-test: $(TEST_IMG) $(TEST_NOAPIC_IMG) $(TEST_NOHPET_IMG) $(TEST_QUIET_IMG) $(PANIC_IMG) $(DEMO_IMG) $(BENCH_IMG) $(HANG_IMG) \
@@ -642,7 +646,7 @@ qemu-test: $(TEST_IMG) $(TEST_NOAPIC_IMG) $(TEST_NOHPET_IMG) $(TEST_QUIET_IMG) $
 	  --expect "cannot start init 'init': no initrd to load it from"
 	$(Q)for m in $(A20_METHODS); do \
 	  $(PYTHON) tests/qemu/run_tests.py --image $(BUILD)/disk-a20-$$m.img --log-dir $(BUILD)/logs \
-	    --no-tap --expect "A20 test: off, then on by $$m" \
+	    --no-tap --expect "$(A20_EXPECT)" \
 	    --expect '^input: PS/2 keyboard on IRQ 1' \
 	    --expect 'init exited with status 0' || exit 1; \
 	done

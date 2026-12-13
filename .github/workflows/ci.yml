@@ -93,7 +93,7 @@ jobs:
         run: make -j"$(nproc)" CONFIG=${{ matrix.config }}
       - name: Survey every run past failures (temporary)
         continue-on-error: true
-        run: make -i qemu-test gdb-test CONFIG=${{ matrix.config }} 2>&1 | grep -E '^(PASS|FAIL)|^  - '
+        run: make -i qemu-test gdb-test CONFIG=${{ matrix.config }} 2>&1 | grep -vE '^  [|#] '
       - name: Test under KVM
         run: make test CONFIG=${{ matrix.config }}
       - name: Upload logs

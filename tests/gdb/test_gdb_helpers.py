@@ -5,6 +5,10 @@
 Boots the run image halted (-S), attaches gdb, stops at process_spawn
 (scheduler and page tables are up by then), and runs minios-tasks and
 minios-ptwalk on a text, a data and an unmapped address.
+
+The breakpoint is a hardware one (hbreak): under KVM, a software breakpoint
+is an int3 written into guest memory through the guest's page tables, and
+at -S, in real mode, the kernel's addresses are not mapped yet.
 """
 
 import argparse
@@ -29,7 +33,7 @@ def run_gdb(kernel: Path, port: int) -> subprocess.CompletedProcess:
     return subprocess.run(
         ["gdb", "-batch", "-nx", "-ex", "set pagination off", "-ex", "source tools/gdb/minios.py",
          "-ex", f"file {kernel}", "-ex", f"target remote 127.0.0.1:{port}", "-ex",
-         "break process_spawn", "-ex", "continue", "-ex", "minios-tasks", "-ex",
+         "hbreak process_spawn", "-ex", "continue", "-ex", "minios-tasks", "-ex",
          "minios-ptwalk (unsigned long)&kmain", "-ex", "minios-ptwalk (unsigned long)&boot_task",
          "-ex", "minios-ptwalk 0x1000"],
         capture_output=True, text=True, timeout=60)
