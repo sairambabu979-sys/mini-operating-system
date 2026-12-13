@@ -32,7 +32,7 @@ irq: using the local APIC and 24 I/O APIC pin(s)
 hpet: 100.000000 MHz, 64-bit counter, 3 comparators, at 0xfed00000
 time: tick: local APIC timer at 1000 Hz (1000004 ns/tick); TSC 2100.897 MHz; calibrated against the HPET
 sched: round robin, 10 ms slices, 16 KiB kernel stacks
-minios 1.7.0 (x86_64, debug build)
+minios 1.6.0 (x86_64, debug build)
 ...
 init: pid 3, starting 11 programs
 hello: hello from ring 3, pid 4
@@ -131,7 +131,7 @@ the first line break). Unknown options are ignored.
 | `x2apic` | switch the local APIC from xAPIC to x2APIC mode, if the CPU has x2APIC; no effect on the 8259 path |
 | `nohpet` | calibrate against PIT channel 2 instead of the HPET |
 | `ktest` | run the in-kernel test suite, report TAP and a summary for the screen, exit QEMU with its result; without QEMU's exit device (a real PC), halt with the summary on screen |
-| `ktest-plant-failure` | with `ktest`, make one test (`planted_failure_when_asked`) fail, for the runner's own tests |
+| `ktest-plant-failure` | with `ktest`, make two tests fail, one a failed check and one returning with interrupts off, for the runner's own tests |
 | `bench` | run the microbenchmarks, exit QEMU |
 | `init=NAME` | start the program `NAME` (1 to 15 characters) as the first process instead of `init`; a bad name panics |
 | `exit-after-init` | exit QEMU when the first process exits: success if its status is 0, failure otherwise |
@@ -210,9 +210,9 @@ x2APIC run in a job of its own.
 |-------|-----------|-------|
 | Host unit tests | Kernel code built for Linux under ASan + UBSan. printf against glibc (20k random formats); memory-map sanitizer against brute force; buddy allocator fuzz with full verification; ELF validator, ACPI table parser and initrd (tar) reader against hostile and randomly corrupted input; the console's text grid against a reference terminal model on random output, and its pixel drawing exact to the byte; the COM1 and 8042 drivers against model devices, including an 8042 that does not echo command `0xD2`. | `tests/host/` |
 | Binary checks | No SSE/AVX in kernel code; W^X segment layout; entry point. Build-time guard for `-mno-red-zone`, `-mgeneral-regs-only`, `-mcmodel=kernel`. | `tools/check_kernel.py`, `Makefile` |
-| In-kernel tests | 166 `KTEST()`s (159 in release builds, which compile out the 7 that test debug-only checks), TAP over serial, booted with **128 MiB and 4 GiB** of RAM, on the APIC path with an HPET, without one, with `nohpet` and without a PIT, and on the legacy 8259 path: chosen by `noapic`, or automatically on a CPU without a local APIC. A machine with neither clock, and the 8259 path without a PIT, must panic with a clear message. Each run states its exact number of skipped tests (from 1 on the default path to 11 on the 8259 path without an HPET) and, except under `loglevel=warn`, which hides the line, the clock the calibration must report. Every protection is checked by attempting the forbidden access. | `tests/kernel/` |
+| In-kernel tests | 168 `KTEST()`s (161 in release builds, which compile out the 7 that test debug-only checks), TAP over serial, booted with **128 MiB and 4 GiB** of RAM, on the APIC path with an HPET, without one, with `nohpet` and without a PIT, and on the legacy 8259 path: chosen by `noapic`, or automatically on a CPU without a local APIC. A machine with neither clock, and the 8259 path without a PIT, must panic with a clear message. Each run states its exact number of skipped tests (from 1 on the default path to 11 on the 8259 path without an HPET) and, except under `loglevel=warn`, which hides the line, the clock the calibration must report. Every protection is checked by attempting the forbidden access. | `tests/kernel/` |
 | KVM | `make test QEMU_ACCEL=kvm`: every run above and below boots under KVM on the host's CPU (`-cpu host`), with the same expectations, apart from the A20 methods, which KVM cannot test (A20 is always on). The first run requires the guest to see KVM's CPUID signature (`hypervisor=KVMKVMKVM`), and the runner refuses to start without `/dev/kvm`. CI runs it on GitHub's runners (AMD EPYC). | CI's `kvm` job |
-| As on a real PC | The in-kernel suite with no isa-debug-exit: the kernel halts, and the runner reads the VGA text screen through QMP until it holds still and shows the summary. Then with no exit device, no COM1 and no 8042: 11 tests skip, none fails. A failing test (planted on purpose) must fail the run and be summarized on screen, test, file, line and message. | `disk-ktest.img`, `disk-ktest-planted.img` |
+| As on a real PC | The in-kernel suite with no isa-debug-exit: the kernel halts, and the runner reads the VGA text screen through QMP until it holds still and shows the summary. Then with no exit device, no COM1 and no 8042: 11 tests skip, none fails. With CPUID's hypervisor bit hidden, the kernel must leave an exit device that is there untouched and halt, as on bare metal. Two failures planted on purpose (a failed check, and a test that returns with interrupts off) must fail the run, the first summarized on screen with its test, file, line and message. | `disk-ktest.img`, `disk-ktest-planted.img` |
 | Boot kit | `usb-ktest.img` from a USB stick on xHCI: SeaBIOS boots its MBR and OVMF its EFI system partition, and each runs the whole suite; then under the BIOS as on a real PC, summary on screen. | `usb-ktest.img` |
 | Crash path | A deliberate kernel page fault; the panic decode and backtrace are matched against patterns. | `disk-panic.img` |
 | Whole system | Boots the real `init`, which runs 11 programs and passes only if each ends as expected; again on a machine without ACPI, where the kernel must choose the 8259 and the PIT by itself. | `disk-demo.img` |

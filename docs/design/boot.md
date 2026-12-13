@@ -60,7 +60,9 @@ loader and CPU; `PASS` or `FAIL` with the counts; and the first failure's
 test, file, line and message. Before each test, `# N name` names a test
 that hangs. `run_tests.py` boots runs with no exit device
 (`--without exit-device`) and reads the VGA text screen through QMP until
-it holds still and shows what it must (`--screen-expect`).
+it holds still and shows what it must (`--screen-expect`). One run hides
+the hypervisor bit (`-cpu ...,-hypervisor`) with the exit device present:
+the kernel must not touch it, and halt.
 
 ## Physical memory during boot
 

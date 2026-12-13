@@ -12,8 +12,8 @@ who booted this kit.
 ## Build it
 
 ```sh
-make usb-image                  # build/debug/usb-ktest.img (166 tests)
-make usb-image CONFIG=release   # build/release/usb-ktest.img (159 tests)
+make usb-image                  # build/debug/usb-ktest.img (168 tests)
+make usb-image CONFIG=release   # build/release/usb-ktest.img (161 tests)
 ```
 
 The debug build runs 7 more tests, which check what debug builds alone check (heap
@@ -84,7 +84,7 @@ end:
 
 ```
 # ktest: minios 1.7.0 (debug build), UEFI, Intel(R) Core(TM) i5-8250U CPU @ 1.60GHz
-# ktest: PASS: 158 passed, 8 skipped, 0 failed, of 166
+# ktest: PASS: 160 passed, 8 skipped, 0 failed, of 168
 # ktest: done, halted (no QEMU exit device); power off to restart
 ```
 
@@ -144,6 +144,6 @@ there was one.
 | *No real PC yet.* | | | | | |
 
 Reference runs, not real PCs: CI boots the same image from a USB stick under QEMU, by
-SeaBIOS (BIOS) and OVMF (UEFI), with TCG emulation and with KVM on GitHub's runners
-(AMD EPYC 9V74). Each run passes with 1 skip, and with 11 when QEMU leaves out the
-exit device, the 8042 and COM1, as a real PC may.
+SeaBIOS (BIOS) and OVMF (UEFI), with TCG emulation and with KVM on GitHub's runners (AMD
+EPYC 7763 and 9V74 so far). Each run passes with 1 skip, and with 11 when QEMU leaves
+out the exit device, the 8042 and COM1, as a real PC may.
