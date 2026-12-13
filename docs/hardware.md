@@ -144,6 +144,6 @@ there was one.
 | *No real PC yet.* | | | | | |
 
 Reference runs, not real PCs: CI boots the same image from a USB stick under QEMU, by
-SeaBIOS (BIOS) and OVMF (UEFI), with TCG emulation and with KVM on GitHub's runners (AMD
-EPYC 7763 and 9V74 so far). Each run passes with 1 skip, and with 11 when QEMU leaves
-out the exit device, the 8042 and COM1, as a real PC may.
+SeaBIOS (BIOS) and OVMF (UEFI), with TCG emulation and with KVM on GitHub's runners (so
+far AMD EPYC 7763 and 9V74, and Intel Xeon 6975P-C). Each run passes with 1 skip, and
+with 11 when QEMU leaves out the exit device, the 8042 and COM1, as a real PC may.

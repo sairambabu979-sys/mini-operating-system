@@ -211,7 +211,7 @@ x2APIC run in a job of its own.
 | Host unit tests | Kernel code built for Linux under ASan + UBSan. printf against glibc (20k random formats); memory-map sanitizer against brute force; buddy allocator fuzz with full verification; ELF validator, ACPI table parser and initrd (tar) reader against hostile and randomly corrupted input; the console's text grid against a reference terminal model on random output, and its pixel drawing exact to the byte; the COM1 and 8042 drivers against model devices, including an 8042 that does not echo command `0xD2`. | `tests/host/` |
 | Binary checks | No SSE/AVX in kernel code; W^X segment layout; entry point. Build-time guard for `-mno-red-zone`, `-mgeneral-regs-only`, `-mcmodel=kernel`. | `tools/check_kernel.py`, `Makefile` |
 | In-kernel tests | 168 `KTEST()`s (161 in release builds, which compile out the 7 that test debug-only checks), TAP over serial, booted with **128 MiB and 4 GiB** of RAM, on the APIC path with an HPET, without one, with `nohpet` and without a PIT, and on the legacy 8259 path: chosen by `noapic`, or automatically on a CPU without a local APIC. A machine with neither clock, and the 8259 path without a PIT, must panic with a clear message. Each run states its exact number of skipped tests (from 1 on the default path to 11 on the 8259 path without an HPET) and, except under `loglevel=warn`, which hides the line, the clock the calibration must report. Every protection is checked by attempting the forbidden access. | `tests/kernel/` |
-| KVM | `make test QEMU_ACCEL=kvm`: every run above and below boots under KVM on the host's CPU (`-cpu host`), with the same expectations, apart from the A20 methods, which KVM cannot test (A20 is always on). The first run requires the guest to see KVM's CPUID signature (`hypervisor=KVMKVMKVM`), and the runner refuses to start without `/dev/kvm`. CI runs it on GitHub's runners (AMD EPYC). | CI's `kvm` job |
+| KVM | `make test QEMU_ACCEL=kvm`: every run above and below boots under KVM on the host's CPU (`-cpu host`), with the same expectations, apart from the A20 methods, which KVM cannot test (A20 is always on). The first run requires the guest to see KVM's CPUID signature (`hypervisor=KVMKVMKVM`), and the runner refuses to start without `/dev/kvm`. CI runs it on GitHub's runners, which have been AMD EPYC (7763, 9V74) and Intel Xeon (6975P-C). | CI's `kvm` job |
 | As on a real PC | The in-kernel suite with no isa-debug-exit: the kernel halts, and the runner reads the VGA text screen through QMP until it holds still and shows the summary. Then with no exit device, no COM1 and no 8042: 11 tests skip, none fails. With CPUID's hypervisor bit hidden, the kernel must leave an exit device that is there untouched and halt, as on bare metal. Two failures planted on purpose (a failed check, and a test that returns with interrupts off) must fail the run, the first summarized on screen with its test, file, line and message. | `disk-ktest.img`, `disk-ktest-planted.img` |
 | Boot kit | `usb-ktest.img` from a USB stick on xHCI: SeaBIOS boots its MBR and OVMF its EFI system partition, and each runs the whole suite; then under the BIOS as on a real PC, summary on screen. | `usb-ktest.img` |
 | Crash path | A deliberate kernel page fault; the panic decode and backtrace are matched against patterns. | `disk-panic.img` |
@@ -280,8 +280,9 @@ These are deliberate scope cuts and known gaps (see [`docs/PLAN.md`](docs/PLAN.m
 
 - **Never booted on real hardware.** Every test that boots the kernel runs
   under QEMU, on one CPU, with SeaBIOS or OVMF as the firmware: under the TCG
-  emulator, and in CI under KVM on the runner's AMD EPYC as well, which gives
-  real clocks, a real TSC and real CPUID; the host unit tests run natively.
+  emulator, and in CI under KVM on the runners' AMD EPYC and Intel Xeon too,
+  which gives real clocks, a real TSC and real CPUID; the host unit tests run
+  natively.
   [docs/hardware.md](docs/hardware.md) is a kit for a real PC (`make
   usb-image`), and its results table has no row yet. Under KVM the A20
   methods cannot be tested (A20 cannot be turned off there), so only TCG
