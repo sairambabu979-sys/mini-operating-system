@@ -513,6 +513,7 @@ $(BUILD)/host/tests/host/test_tar.o: HOST_CFLAGS += -DINITRD_PATH='"$(INITRD)"'
 host-test: $(HOST_TEST_BIN) $(INITRD)
 	$(Q)$(HOST_TEST_BIN)
 	$(Q)$(PYTHON) tests/host/test_mkinitrd.py -q
+	$(Q)$(PYTHON) tests/host/test_mkimage.py -q
 
 # The panic run checks the whole crash path: decode, CR2, registers and a
 # backtrace symbolized through the faulting function back to kmain.
@@ -525,6 +526,8 @@ host-test: $(HOST_TEST_BIN) $(INITRD)
 QEMU_CPU := $(if $(filter kvm,$(QEMU_ACCEL)),host,max)
 # What the guest sees at CPUID 0x40000000: the first run proves which accelerator ran it.
 QEMU_SIGNATURE := $(if $(filter kvm,$(QEMU_ACCEL)),KVMKVMKVM,TCGTCGTCGTCG)
+# The brand string the guest must report: the host's under KVM, QEMU's own under TCG.
+QEMU_BRAND := $(if $(filter kvm,$(QEMU_ACCEL)),(AMD|Intel).+,QEMU TCG CPU version 2\.5\+)
 # KVM has no A20 gate: the A20 test builds must find A20 stuck on, and say so.
 A20_OFF_THEN_ON := A20 test: off, then on by $$m
 A20_STUCK_ON    := A20 test: A20 cannot be turned off here; $$m not tested
@@ -539,9 +542,11 @@ qemu-test: $(TEST_IMG) $(TEST_NOAPIC_IMG) $(TEST_NOHPET_IMG) $(TEST_QUIET_IMG) $
 	  --triplefault-image $(TRIPLEFAULT_IMG) --clean-image $(DEMO_IMG) \
 	  --planted-image $(PLANTED_IMG) --panic-image $(BADINIT_IMG) --log-dir $(BUILD)/logs
 	$(Q)$(PYTHON) tests/qemu/run_tests.py --image $(TEST_IMG) --log-dir $(BUILD)/logs --skips 1 \
-	  --expect '^cpu: .* hypervisor=$(QEMU_SIGNATURE)$$' --expect 'calibrated against the HPET' \
+	  --expect '^cpu: .* hypervisor=$(QEMU_SIGNATURE)$$' --expect '^cpu: $(QEMU_BRAND)$$' \
+	  --expect 'calibrated against the HPET' \
 	  --expect '^input: PS/2 keyboard on IRQ 1, 8042 config 0x[0-9a-f]+ -> 0x61$$' \
-	  --expect '^input: COM1 receive on IRQ 4$$' --reject 'WARNING: (i8042|input): '
+	  --expect '^input: COM1 receive on IRQ 4$$' --expect '^# 1 [a-z0-9_]+$$' \
+	  --reject 'WARNING: (i8042|input): ' --reject 'done, halted'
 	$(Q)$(PYTHON) -c 'import sys; sys.stdout.buffer.write(bytes(range(240)))' > $(BUILD)/typeahead.bin
 	$(Q)$(PYTHON) tests/qemu/run_tests.py --image $(TEST_IMG) --log-dir $(BUILD)/logs --skips 1 \
 	  --log-suffix typeahead --stdin-file $(BUILD)/typeahead.bin \
@@ -559,6 +564,13 @@ qemu-test: $(TEST_IMG) $(TEST_NOAPIC_IMG) $(TEST_NOHPET_IMG) $(TEST_QUIET_IMG) $
 	  --screen-expect '^# ktest: minios [0-9.]+ \($(CONFIG) build\), BIOS, .+$$' \
 	  --screen-expect '^# ktest: PASS: [0-9]+ passed, 1 skipped, 0 failed, of [0-9]+$$' \
 	  --screen-expect '^# ktest: done, halted \(no QEMU exit device\); power off to restart$$'
+	@# Bare metal as the kernel sees it, with no hypervisor bit in CPUID: it must not touch the
+	@# exit device even though one is there, and halt instead.
+	$(Q)$(PYTHON) tests/qemu/run_tests.py --image $(TEST_IMG) --log-dir $(BUILD)/logs --skips 1 \
+	  --log-suffix nohypervisor --without exit-device --expect '^cpu: .* hypervisor=none$$' \
+	  --screen-expect '^# ktest: PASS: [0-9]+ passed, 1 skipped, 0 failed, of [0-9]+$$' \
+	  --screen-expect '^# ktest: done, halted' \
+	  -- -cpu $(QEMU_CPU),-hypervisor -device isa-debug-exit,iobase=0xf4,iosize=0x04
 	$(Q)$(PYTHON) tests/qemu/run_tests.py --image $(TEST_IMG) --log-dir $(BUILD)/logs --no-tap \
 	  --log-suffix hardware --without exit-device --without serial \
 	  --screen-expect '^# ktest: PASS: [0-9]+ passed, 11 skipped, 0 failed, of [0-9]+$$' \

@@ -49,6 +49,36 @@ def kvm_missing_is_an_error() -> bool:
     return ok
 
 
+def pure_checks() -> bool:
+    """The runner's decisions that need no QEMU, on inputs no correct kernel produces."""
+    sys.path.insert(0, str(RUNNER.parent))
+    import run_tests as r
+
+    ok_line = "ok 1 - a\nnot ok 2 - b\nok 3 - c # SKIP why\n"
+    results = r.parse_tap(ok_line.splitlines())[1]
+    first = "# ktest: first failure: b: x.c:1: no\n"
+    checks = {
+        "a screen still changing has not halted": not r.halted_showing("a", "a\nb", ["a"]),
+        "a screen that held still has": r.halted_showing("a\nb", "a\nb", ["a"]),
+        "a summary that miscounts is caught": r.summary_problem(
+            ok_line + "# ktest: FAIL: 2 passed, 0 skipped, 1 failed, of 3\n" + first,
+            results, 3) is not None,
+        "a summary missing the first failure is caught": r.summary_problem(
+            ok_line + "# ktest: FAIL: 1 passed, 1 skipped, 1 failed, of 3\n", results, 3)
+        is not None,
+        "a right summary passes": r.summary_problem(
+            ok_line + "# ktest: FAIL: 1 passed, 1 skipped, 1 failed, of 3\n" + first,
+            results, 3) is None,
+        "--usb boots from a USB stick, and only from it": (
+            lambda cmd: "usb-storage,drive=stick,bootindex=0" in cmd
+            and not any("if=ide" in a for a in cmd))(
+            r.qemu_command(Path("x.img"), "128M", [], [], usb=True)),
+    }
+    for name, good in checks.items():
+        print(f"{'PASS' if good else 'FAIL'} runner: {name}")
+    return all(checks.values())
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--hang-image", type=Path, required=True)
@@ -62,9 +92,11 @@ def main() -> int:
     ap.add_argument("--log-dir", type=Path, required=True)
     args = ap.parse_args()
 
-    planted = "planted_failure_when_asked"
+    planted = "planted_failure_when_asked, planted_interrupts_left_off_when_asked"
+    first = "planted_failure_when_asked"
     summary_problems = ("summary", "screen does not show", "timed out")
     results = [
+        pure_checks(),
         kvm_missing_is_an_error(),
         expect_failure(args.hang_image, args.log_dir, ["timed out"],
                        ["--no-tap", "--timeout", "5"]),
@@ -84,8 +116,8 @@ def main() -> int:
         expect_failure(args.planted_image, args.log_dir, [f"failed tests: {planted}"],
                        ["--skips", "1", "--log-suffix", "noexit", "--without", "exit-device",
                         "--screen-expect",
-                        "^# ktest: FAIL: [0-9]+ passed, 1 skipped, 1 failed, of [0-9]+$",
-                        "--screen-expect", f"^# ktest: first failure: {planted}: "
+                        "^# ktest: FAIL: [0-9]+ passed, 1 skipped, 2 failed, of [0-9]+$",
+                        "--screen-expect", f"^# ktest: first failure: {first}: "
                         r"tests/kernel/test_boot\.c:[0-9]+: 1 \+ 1 == 3: 0x2 != 0x3$",
                         "--screen-expect", "^# ktest: done, halted"],
                        forbidden=summary_problems),

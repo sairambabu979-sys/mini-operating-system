@@ -252,6 +252,28 @@ def screen_problem(screen: str, patterns: list[str]) -> "str | None":
     return None
 
 
+def halted_showing(last: str, screen: str, patterns: list[str]) -> bool:
+    """A halted kernel is done drawing: the same screen twice in a row, showing every pattern."""
+    return screen == last and screen_problem(screen, patterns) is None
+
+
+def summary_problem(text: str, results: list[tuple[bool, int, str]], plan: int) -> "str | None":
+    """Why the kernel's summary line disagrees with the TAP results; None if it agrees."""
+    failed = [name for ok, _, name in results if not ok]
+    skipped = sum(ok and "# SKIP" in name for ok, _, name in results)
+    want = ("FAIL" if failed else "PASS", len(results) - len(failed) - skipped, skipped,
+            len(failed), plan)
+    if not (m := SUMMARY.search(text)):
+        return "no summary line ('# ktest: PASS: ... passed, ... of N')"
+    if (m[1], *map(int, m.group(2, 3, 4, 5))) != want:
+        return (f"summary line {m[0]!r} disagrees with the TAP results: "
+                "{} {} passed, {} skipped, {} failed, of {}".format(*want))
+    if failed and not re.search(rf"^# ktest: first failure: {re.escape(failed[0])}: ", text,
+                                re.MULTILINE):
+        return f"the summary does not name the first failure, {failed[0]}"
+    return None
+
+
 def typing_steps(ap, args) -> list[tuple[re.Pattern, str]]:
     """Checks every --type-after/--type pair before QEMU starts; a bad one is a usage error."""
     steps = []
@@ -340,8 +362,7 @@ def run_interactive(cmd: list[str], args, steps, workdir: Path):
                 screen = qmp.screen(workdir / "screen.bin")
             except OSError:
                 continue  # QEMU is going away: the poll sees it
-            # Halted means done drawing: the same screen twice, a quarter second apart.
-            if halted := screen == last and screen_problem(screen, args.screen_expect) is None:
+            if halted := halted_showing(last, screen, args.screen_expect):  # 0.25 s apart
                 break
             time.sleep(0.25)
         if not problems and not halted:  # after a problem nothing more will come
@@ -516,15 +537,8 @@ def main() -> int:
     skipped = sum(ok and "# SKIP" in name for ok, _, name in results)
     passed = sum(ok for ok, _, _ in results) - skipped
     if not args.expect_panic and not args.no_tap and plan is not None:  # the kernel's own count
-        want = ("FAIL" if failed else "PASS", passed, skipped, len(failed), plan)
-        if not (m := SUMMARY.search(text)):
-            problems.append("no summary line ('# ktest: PASS: ... passed, ... of N')")
-        elif (m[1], *map(int, m.group(2, 3, 4, 5))) != want:
-            problems.append(f"summary line {m[0]!r} disagrees with the TAP results: "
-                            "{} {} passed, {} skipped, {} failed, of {}".format(*want))
-        elif failed and not re.search(rf"^# ktest: first failure: {re.escape(failed[0])}: ", text,
-                                      re.MULTILINE):
-            problems.append(f"the summary does not name the first failure, {failed[0]}")
+        if summary_wrong := summary_problem(text, results, plan):
+            problems.append(summary_wrong)
     # On a FAIL the problems below say what happened; the summary must not claim success.
     if args.expect_panic:
         what = "expected a panic" if problems else "panicked as expected"

@@ -220,6 +220,14 @@ bool i8042_can_fake_kbd(void)
     return fake_kbd_echoes;
 }
 
+bool i8042_test_set_fake_kbd(bool echoes)
+{
+    bool was = fake_kbd_echoes;
+
+    fake_kbd_echoes = echoes;
+    return was;
+}
+
 bool i8042_test_put(u8 byte)
 {
     irqflags_t flags = arch_irq_save(); /* the command and its byte go together */

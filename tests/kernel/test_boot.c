@@ -4,6 +4,7 @@
  * (docs/design/boot.md) against the actual machine.
  */
 #include <arch/cpu.h>
+#include <arch/irqflags.h>
 #include <arch/msr.h>
 #include <arch/paging.h>
 #include <core/boot.h>
@@ -24,14 +25,21 @@ KTEST(boot_info_is_valid)
 }
 
 /*
- * Fails only when the command line asks it to ("ktest-plant-failure"), so
- * that check_runner.py can see a failed run reported in full: the TAP
- * line, the runner's verdict, and the summary's first failure on screen.
+ * Fail only when the command line asks ("ktest-plant-failure"), so that
+ * check_runner.py can see a failed run reported in full: the TAP lines,
+ * the runner's verdict, and the summary's first failure on screen. The
+ * second returns with interrupts off, which the runner must call a failure.
  */
 KTEST(planted_failure_when_asked)
 {
     if (cmdline_has_flag(boot_info_get()->cmdline, "ktest-plant-failure"))
         KEXPECT_EQ(1 + 1, 3);
+}
+
+KTEST(planted_interrupts_left_off_when_asked)
+{
+    if (cmdline_has_flag(boot_info_get()->cmdline, "ktest-plant-failure"))
+        (void)arch_irq_save();
 }
 
 /*

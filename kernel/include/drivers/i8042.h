@@ -63,6 +63,9 @@ bool i8042_output_full(void);
  */
 bool i8042_can_fake_kbd(void);
 
+/* For tests only: overrides i8042_can_fake_kbd(); returns the previous value. */
+bool i8042_test_set_fake_kbd(bool echoes);
+
 /*
  * For tests: has the controller deliver `byte` as if the keyboard had
  * sent it (command 0xD2), raising IRQ 1. The byte skips translation, so

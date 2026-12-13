@@ -510,6 +510,34 @@ KTEST(kbd_control_and_extended_keys)
 }
 
 /*
+ * The typing tests skip, naming what is missing, where they cannot type:
+ * the 8042's answer to 0xD2 is forced both ways (a real controller may not
+ * echo it), and a run without COM1 (make test's "hardware" run) has no UART.
+ */
+KTEST(typing_tests_say_what_is_missing)
+{
+    bool echoes = i8042_test_set_fake_kbd(false);
+    const char *no_echo = input_test_kbd_unusable();
+
+    i8042_test_set_fake_kbd(true);
+    const char *echo = input_test_kbd_unusable();
+
+    i8042_test_set_fake_kbd(echoes);
+    if (input_have_kbd()) {
+        KEXPECT(no_echo && strcmp(no_echo, "the 8042 does not echo command 0xd2") == 0);
+        KEXPECT(echo == NULL);
+    } else {
+        KEXPECT(no_echo && echo && strcmp(no_echo, "no 8042") == 0 && strcmp(echo, "no 8042") == 0);
+    }
+    const char *com1 = input_test_com1_unusable();
+
+    if (!serial_is_present())
+        KEXPECT(com1 && strcmp(com1, "no UART at COM1 (its loopback self-test failed)") == 0);
+    else
+        KEXPECT((com1 == NULL) == input_have_com1());
+}
+
+/*
  * COM1 receive, through the UART's own loopback: bytes written with the
  * loopback on arrive in the receiver as if typed on the other end, and
  * raise IRQ 4 once interrupts are back on. They pass through undecoded.
