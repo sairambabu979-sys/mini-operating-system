@@ -25,6 +25,8 @@ ksetjmp:
     mov     [rdi + KJMP_RSP], rdx
     mov     rdx, [rsp]                  ; return address
     mov     [rdi + KJMP_RIP], rdx
+    pushfq
+    pop     qword [rdi + KJMP_RFLAGS]
     xor     eax, eax
     ret
 
@@ -45,6 +47,10 @@ klongjmp:
     mov     r14, [rdi + KJMP_R14]
     mov     r15, [rdi + KJMP_R15]
     mov     rsp, [rdi + KJMP_RSP]
+    ; RFLAGS as ksetjmp saw it, IF above all: a fault handler runs with
+    ; interrupts off, and jumping out of one is no iretq to restore them.
+    push    qword [rdi + KJMP_RFLAGS]
+    popfq
     jmp     [rdi + KJMP_RIP]
 
 ; void call_on_stack(void (*fn)(void *), void *arg, void *stack_top)

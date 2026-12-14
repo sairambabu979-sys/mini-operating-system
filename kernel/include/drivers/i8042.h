@@ -28,8 +28,9 @@
  * Brings the keyboard port up: both ports off, the output buffer flushed,
  * the configuration byte rewritten to translation on with both ports
  * still off (read back to check it took), then the keyboard port and
- * scanning enabled, and only then the keyboard IRQ. Writes the configuration byte found and
- * the one left. False, with a warning, if there is no controller or it
+ * scanning enabled, and only then the keyboard IRQ. On the way it asks
+ * whether command 0xD2 echoes (i8042_can_fake_kbd()). Writes the
+ * configuration byte found and the one left. False, with a warning, if there is no controller or it
  * stops answering; the caller then has no keyboard.
  */
 bool i8042_init(u8 *old_config, u8 *new_config);
@@ -54,6 +55,16 @@ __must_check bool i8042_read_config(u8 *config);
 
 /* True if a byte is waiting in the output buffer. For tests. */
 bool i8042_output_full(void);
+
+/*
+ * True if, at i8042_init(), command 0xD2 gave a byte back unchanged: the
+ * tests can type through i8042_test_put(). QEMU's controller does; a real
+ * one need not.
+ */
+bool i8042_can_fake_kbd(void);
+
+/* For tests only: overrides i8042_can_fake_kbd(); returns the previous value. */
+bool i8042_test_set_fake_kbd(bool echoes);
 
 /*
  * For tests: has the controller deliver `byte` as if the keyboard had

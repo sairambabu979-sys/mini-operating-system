@@ -82,6 +82,13 @@ void input_test_inject_at_next_sleep(u8 byte);
  */
 bool input_test_kbd_put(u8 scancode);
 
+/*
+ * For tests only: why the tests cannot type on the PS/2 keyboard, or on
+ * COM1 through the UART's loopback; NULL if they can. A KTEST_SKIP reason.
+ */
+const char *input_test_kbd_unusable(void);
+const char *input_test_com1_unusable(void);
+
 /* For tests only: overrides input_present(); returns the previous value. */
 bool input_test_set_present(bool present);
 

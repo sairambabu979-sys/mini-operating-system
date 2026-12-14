@@ -38,8 +38,13 @@ static void rx_push(u8 byte, u8 err)
     uart.rx_err[uart.rx_tail++] = err;
 }
 
+u8 kbc_inb(u16 port); /* the 8042's ports go to its model, in test_i8042.c */
+void kbc_outb(u16 port, u8 value);
+
 u8 host_inb(u16 port)
 {
+    if (port == 0x60 || port == 0x64)
+        return kbc_inb(port);
     if (uart.absent)
         return 0xFF;
     switch (port - COM1) {
@@ -66,6 +71,10 @@ u8 host_inb(u16 port)
 
 void host_outb(u16 port, u8 value)
 {
+    if (port == 0x60 || port == 0x64) {
+        kbc_outb(port, value);
+        return;
+    }
     if (uart.absent)
         return;
     switch (port - COM1) {

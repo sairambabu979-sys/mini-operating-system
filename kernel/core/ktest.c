@@ -2,13 +2,21 @@
 /*
  * In-kernel test runner. See <core/ktest.h>.
  */
+#include <arch/cpuid.h>
+#include <arch/irqflags.h>
+#include <boot/boot_info.h>
+#include <core/boot.h>
 #include <core/ktest.h>
 #include <core/printk.h>
+#include <lib/printf.h>
+#include <version.h>
 
 extern const struct ktest __ktest_start[], __ktest_end[];
 
 static int current_failures;
 static const char *current_skip;
+static const char *current_name;
+static char first_failure[160]; /* "test: file:line: message" of the run's first failure */
 
 void ktest_fail(const char *file, int line, const char *fmt, ...)
 {
@@ -20,6 +28,16 @@ void ktest_fail(const char *file, int line, const char *fmt, ...)
     kvprintf(fmt, ap);
     va_end(ap);
     kprintf("\n");
+    if (first_failure[0])
+        return;
+    int n =
+        k_snprintf(first_failure, sizeof(first_failure), "%s: %s:%d: ", current_name, file, line);
+
+    if (n > 0 && (usize)n < sizeof(first_failure)) {
+        va_start(ap, fmt);
+        k_vsnprintf(first_failure + n, sizeof(first_failure) - (usize)n, fmt, ap);
+        va_end(ap);
+    }
 }
 
 void ktest_skip(const char *reason)
@@ -27,18 +45,42 @@ void ktest_skip(const char *reason)
     current_skip = reason;
 }
 
+/*
+ * The run's last lines, for a screen and a photo of it: what ran it, the
+ * verdict and counts, and the first failure. TAP comments, so a TAP
+ * parser passes over them.
+ */
+static void print_summary(int total, int failed, int skipped)
+{
+    const struct boot_info *bi = boot_info_get();
+
+    kprintf("# ktest: %s %s (%s build), %s, %s\n", MINIOS_NAME, MINIOS_VERSION, MINIOS_BUILD,
+            bi->loader == BOOT_LOADER_UEFI ? "UEFI" : "BIOS", cpu_features()->brand);
+    kprintf("# ktest: %s: %d passed, %d skipped, %d failed, of %d\n", failed ? "FAIL" : "PASS",
+            total - failed - skipped, skipped, failed, total);
+    if (failed)
+        kprintf("# ktest: first failure: %s\n", first_failure);
+}
+
 int ktest_run_all(void)
 {
     int total = (int)(__ktest_end - __ktest_start);
     int failed = 0, skipped = 0;
 
+    first_failure[0] = '\0';
     kprintf("TAP version 13\n1..%d\n", total);
     for (int i = 0; i < total; i++) {
         const struct ktest *t = &__ktest_start[i];
 
         current_failures = 0;
         current_skip = NULL;
+        current_name = t->name;
+        kprintf("# %d %s\n", i + 1, t->name); /* on screen, names a test that hangs */
         t->fn();
+        if (!arch_irqs_enabled()) { /* the next test, and the screen, would run without them */
+            ktest_fail(t->file, 0, "returned with interrupts off");
+            cpu_irq_enable();
+        }
         if (current_skip && !current_failures) {
             kprintf("ok %d - %s # SKIP %s\n", i + 1, t->name, current_skip);
             skipped++;
@@ -48,6 +90,6 @@ int ktest_run_all(void)
         if (current_failures)
             failed++;
     }
-    kprintf("# ktest: %d/%d passed, %d skipped\n", total - failed - skipped, total, skipped);
+    print_summary(total, failed, skipped);
     return failed;
 }

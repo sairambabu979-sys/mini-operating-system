@@ -11,8 +11,11 @@
 ;   '!E'  INT 13h extensions missing
 ;   '!R'  disk read failed
 ;
-; Layout: 446 bytes of code, a 64-byte partition table (filled in by
-; tools/mkimage.py) and the 0x55AA signature.
+; Layout: a short jump over bytes 3-89, left zero; code up to byte 446; a
+; 64-byte partition table (filled in by tools/mkimage.py) and the 0x55AA
+; signature. Bytes 3-89 are where a FAT boot sector keeps its BPB: some
+; BIOSes, booting a USB stick, write drive geometry there, so no code may
+; live there.
 
 %include "layout.inc"
 
@@ -20,6 +23,11 @@ bits 16
 org STAGE1_ADDR
 
 start:
+    jmp     short entry             ; relative: right wherever the BIOS entered
+    nop
+    times   90 - ($ - $$) db 0      ; the BPB area (see above)
+
+entry:
     ; Some BIOSes enter at 07C0:0000 rather than 0000:7C00; normalize CS.
     jmp     0x0000:.canonical
 .canonical:

@@ -26,6 +26,8 @@
 #define CMD_KBD_ON       0xAE
 #define CMD_FAKE_KBD     0xD2 /* the next data byte comes back as if from the keyboard */
 
+#define FAKE_KBD_PROBE 0x00 /* no key sends it: translation turns the keyboard's 0x00 into 0xff */
+
 #define KBD_ENABLE_SCANNING 0xF4
 #define KBD_ACK             0xFA
 
@@ -34,6 +36,7 @@
 #define FLUSH_MAX   16
 
 static u64 aux_dropped;
+static bool fake_kbd_echoes;
 
 static u64 deadline_us(u64 us)
 {
@@ -122,10 +125,27 @@ static bool enable_scanning(void)
     return false;
 }
 
+/*
+ * Command 0xD2 hands the next data byte back as if the keyboard had sent
+ * it, and the keyboard tests type through it. QEMU's controller does that;
+ * a real one need not (the firmware's USB keyboard emulation, an embedded
+ * controller), or may translate the byte. Asked with the keyboard IRQ off,
+ * so the reply waits here. A key typed meanwhile only makes the tests skip.
+ */
+static bool probe_fake_kbd(void)
+{
+    u8 byte;
+
+    flush();
+    return write_cmd(CMD_FAKE_KBD) && write_data(FAKE_KBD_PROBE) && read_data(&byte, WAIT_US) &&
+           byte == FAKE_KBD_PROBE;
+}
+
 bool i8042_init(u8 *old_config, u8 *new_config)
 {
     u8 config, readback;
 
+    fake_kbd_echoes = false;
     if (inb(PORT_STATUS) == ST_ABSENT) {
         pr_warn("no controller (status 0xff)\n");
         return false;
@@ -154,6 +174,9 @@ bool i8042_init(u8 *old_config, u8 *new_config)
         goto dead;
     if (!enable_scanning()) /* also drops a key that was waiting in the keyboard */
         pr_warn("keyboard did not acknowledge enable (0xf4); carrying on\n");
+    fake_kbd_echoes = probe_fake_kbd();
+    if (!fake_kbd_echoes)
+        pr_info("command 0xd2 is not echoed: the keyboard tests will skip\n");
     config = (config & (u8)~I8042_CFG_KBD_OFF) | I8042_CFG_KBD_IRQ; /* as 0xAE left it */
     if (!write_config(config))
         goto dead;
@@ -190,6 +213,19 @@ bool i8042_output_full(void)
     u8 st = inb(PORT_STATUS);
 
     return st != ST_ABSENT && (st & ST_OUT_FULL);
+}
+
+bool i8042_can_fake_kbd(void)
+{
+    return fake_kbd_echoes;
+}
+
+bool i8042_test_set_fake_kbd(bool echoes)
+{
+    bool was = fake_kbd_echoes;
+
+    fake_kbd_echoes = echoes;
+    return was;
 }
 
 bool i8042_test_put(u8 byte)

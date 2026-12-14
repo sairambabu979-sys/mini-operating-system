@@ -6,7 +6,7 @@ How a powered-on PC gets from the BIOS to `kmain()`. Sources: `boot/stage1.asm`,
 ## Disk image
 
 ```
-LBA 0        stage 1: MBR (446 B code, 1 active partition entry, 0x55AA)
+LBA 0        stage 1: MBR (code; bytes 3-89 left zero; 1 active partition entry, 0x55AA)
 LBA 1..63    stage 2: exactly 63 sectors; header at byte 4
 LBA 64..     kernel ELF (stripped), padded to a whole sector, or to a whole
              page (8 sectors) when an initrd follows
@@ -20,6 +20,49 @@ Stage 2 refuses (`!K`) an initrd header whose size does not need exactly
 its sector count, or one that follows a kernel of a part page.
 The run image and the test image contain the same kernel binary; only the
 command line differs (`""` vs `"ktest"`).
+
+**Bytes 3-89 of stage 1** are a short jump over zeros. A FAT boot sector
+keeps its BPB there, and some BIOSes booting from a USB stick write drive
+geometry into it, so no code may live there. `mkimage.py` refuses a
+stage 1 that puts anything in them.
+
+### The USB image (`make usb-image`)
+
+`build/<config>/usb-ktest.img` is the hardware self-test
+([../hardware.md](../hardware.md)): the `ktest` image above, with the EFI
+system partition of `disk-uefi-ktest.img` (see UEFI, below) appended at the
+next MiB boundary as partition 2, of type `0xEF`. The BIOS runs stage 1
+from the MBR; UEFI firmware, which looks for a type-`0xEF` partition on an
+MBR disk, runs `\EFI\BOOT\BOOTX64.EFI` from it. `mkimage.py --esp` builds
+it, and writes the partition's start into the FAT boot sector and its
+backup ("hidden sectors").
+
+```
+LBA 0          MBR: stage 1; partition 1 (0x7F, active) from LBA 1, partition 2 (0xEF)
+LBA 1..        stage 2, kernel, initrd, as above
+LBA 4096..     the EFI system partition, FAT32, 34 MiB, at the next MiB boundary
+```
+
+`make test` boots it from a USB stick on an xHCI controller (QEMU's
+`usb-storage`) both ways: SeaBIOS through stage 1, and OVMF through the
+loader. It also boots it as a real PC would be seen, with no exit device,
+COM1 or 8042.
+
+### How a test run ends
+
+`ktest` runs every test and prints a summary, then calls `qemu_exit()`.
+That writes the result to QEMU's isa-debug-exit device only if the device
+answers: it reads as 0 where an unclaimed port reads `0xFF`, and the port is
+probed only under a hypervisor (CPUID leaf 1, ECX bit 31). On a real PC
+the kernel says it has halted, makes sure the screen has everything, and
+halts. The last lines are made to be photographed: version, build,
+loader and CPU; `PASS` or `FAIL` with the counts; and the first failure's
+test, file, line and message. Before each test, `# N name` names a test
+that hangs. `run_tests.py` boots runs with no exit device
+(`--without exit-device`) and reads the VGA text screen through QMP until
+it holds still and shows what it must (`--screen-expect`). One run hides
+the hypervisor bit (`-cpu ...,-hypervisor`) with the exit device present:
+the kernel must not touch it, and halt.
 
 ## Physical memory during boot
 
@@ -65,13 +108,20 @@ normal QEMU boot the first wraparound test passes and none of the three
 methods runs, and `a20_line_is_enabled` (`test_boot.c`) checks only the
 final state. Three test builds of stage 2 cover the methods themselves:
 `-DA20_SELFTEST=bios`, `kbc` or `fast`. Each one first turns A20 off by
-all three methods (BIOS `2400h`, the 8042 output port, port `0x92`) and
-halts with `!a` if addresses do not then wrap. It then lets only its own
-method turn A20 back on and prints `A20 test: off, then on by <method>`.
-The 8042 routine takes the gate bit in `AH`, so the same code turns A20
-off and on. `make test` boots `disk-a20-bios.img`, `disk-a20-kbc.img` and
-`disk-a20-fast.img` (the `init` demo) and requires that line and
-`init exited with status 0`.
+all three methods (BIOS `2400h`, the 8042 output port, port `0x92`). It
+then lets only its own method turn A20 back on and prints `A20 test: off,
+then on by <method>`. The 8042 routine takes the gate bit in `AH`, so the
+same code turns A20 off and on. `make test` boots `disk-a20-bios.img`,
+`disk-a20-kbc.img` and `disk-a20-fast.img` (the `init` demo) and requires
+that line and `init exited with status 0`.
+
+Where addresses still do not wrap after all three, A20 cannot be turned
+off, and the build prints `A20 test: A20 cannot be turned off here;
+<method> not tested` and boots on (it used to halt with `!a`). That is
+the case under KVM, which runs guest memory accesses on the real CPU
+through EPT and has no A20M#, so QEMU's gate does nothing; many newer PCs
+are the same. Under `QEMU_ACCEL=kvm` the runs require that line instead,
+so the three methods are tested only under TCG.
 
 ## The kernel's entry contract
 

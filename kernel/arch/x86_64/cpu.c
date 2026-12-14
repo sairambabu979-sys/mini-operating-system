@@ -23,6 +23,12 @@ void cpu_detect_features(void)
     features.pat = r.edx & (1u << 16);
     features.mce = r.edx & (1u << 7);
     features.x2apic = r.ecx & (1u << 21);
+    if (r.ecx & (1u << 31)) { /* a hypervisor says so here, and names itself at 0x40000000 */
+        r = cpuid(0x40000000, 0);
+        memcpy(&features.hypervisor[0], &r.ebx, 4);
+        memcpy(&features.hypervisor[4], &r.ecx, 4);
+        memcpy(&features.hypervisor[8], &r.edx, 4);
+    }
 
     if (max_leaf >= 7) {
         r = cpuid(7, 0);
@@ -37,6 +43,12 @@ void cpu_detect_features(void)
         features.nx = r.edx & (1u << 20);
         features.page_1g = r.edx & (1u << 26);
     }
+    if (max_ext >= 0x80000004) {
+        for (usize i = 0; i < 3; i++) {
+            r = cpuid(0x80000002 + (u32)i, 0);
+            memcpy(&features.brand[16 * i], &r, 16);
+        }
+    }
     if (max_ext >= 0x80000007)
         features.invariant_tsc = cpuid(0x80000007, 0).edx & (1u << 8);
     if (max_ext >= 0x80000008) {
@@ -49,10 +61,11 @@ void cpu_detect_features(void)
     }
 
     pr_info("%s, %u-bit physical / %u-bit virtual; nx=%d pge=%d 1g=%d smep=%d smap=%d apic=%d "
-            "x2apic=%d\n",
+            "x2apic=%d hypervisor=%s\n",
             features.vendor, features.phys_addr_bits, features.virt_addr_bits, features.nx,
             features.pge, features.page_1g, features.smep, features.smap, features.apic,
-            features.x2apic);
+            features.x2apic, features.hypervisor[0] ? features.hypervisor : "none");
+    pr_info("%s\n", features.brand);
 }
 
 const struct cpu_features *cpu_features(void)

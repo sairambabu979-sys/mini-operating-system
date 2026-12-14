@@ -7,9 +7,11 @@
 #                        QEMU_DISPLAY=gtk to see the screen console too)
 #   make debug           same, halted at reset waiting for gdb on :1234
 #   make test            host unit tests, binary checks, in-kernel tests under QEMU
+#                        (QEMU_ACCEL=kvm: every guest under KVM, -cpu host; needs /dev/kvm)
 #   make check           check-format + lint + test for one CONFIG (gate commits on it);
 #                        CI runs it for debug and release, plus make test-x2apic
 #   make test-x2apic     the suite in x2APIC mode; needs QEMU >= 9.0 (QEMU=/path/to/binary)
+#   make usb-image       the hardware self-test for a USB stick, BIOS and UEFI (docs/hardware.md)
 #   make lint            clang-tidy over kernel sources
 #   make format          reformat all C sources in place
 #   make check-format    fail if any C source is not clang-formatted
@@ -292,6 +294,7 @@ BADINITRD_IMG   := $(BUILD)/disk-badinitrd.img
 BENCH_IMG       := $(BUILD)/disk-bench.img
 HANG_IMG        := $(BUILD)/disk-selftest-hang.img
 TRIPLEFAULT_IMG := $(BUILD)/disk-selftest-triplefault.img
+PLANTED_IMG     := $(BUILD)/disk-ktest-planted.img
 
 # $(call bios_image,<image>,<command line>): a BIOS disk image of the same kernel.
 define bios_image
@@ -313,6 +316,7 @@ $(eval $(call bios_image,$(BADINIT_IMG),init=no-such-prog exit-after-init))
 $(eval $(call bios_image,$(BENCH_IMG),bench))
 $(eval $(call bios_image,$(HANG_IMG),selftest=hang))
 $(eval $(call bios_image,$(TRIPLEFAULT_IMG),selftest=triplefault))
+$(eval $(call bios_image,$(PLANTED_IMG),ktest ktest-plant-failure))
 
 # Without an initrd, and with one that is not an archive (the kernel ELF): both must panic
 # saying so, since init lives in the initrd.
@@ -373,6 +377,20 @@ $(eval $(call uefi_image,$(UEFI_TEST_IMG),ktest))
 $(eval $(call uefi_image,$(UEFI_DEMO_IMG),exit-after-init))
 $(eval $(call uefi_image,$(UEFI_SHELL_IMG),init=sh exit-after-init))
 
+# The boot kit (docs/hardware.md): the in-kernel tests on a USB stick for a real PC. One
+# hybrid image: the BIOS runs stage 1 from its MBR, UEFI firmware the loader from its EFI
+# system partition (disk-uefi-ktest.img, as partition 2).
+USB_IMG := $(BUILD)/usb-ktest.img
+
+$(USB_IMG): $(STAGE1) $(STAGE2) $(KERNEL_STRIPPED) $(INITRD) $(UEFI_TEST_IMG) tools/mkimage.py
+	$(call msg,IMAGE,$@)
+	$(Q)$(PYTHON) tools/mkimage.py --stage1 $(STAGE1) --stage2 $(STAGE2) \
+	  --kernel $(KERNEL_STRIPPED) --initrd $(INITRD) --cmdline "ktest" --esp $(UEFI_TEST_IMG) -o $@
+
+.PHONY: usb-image
+usb-image: $(USB_IMG)
+	@echo "$(USB_IMG): write it to a USB stick (docs/hardware.md)"
+
 # The run image embeds $(CMDLINE); this stamp changes only when it does.
 CMDLINE_STAMP := $(BUILD)/cmdline.stamp
 $(shell mkdir -p $(BUILD) && { printf '%s' '$(CMDLINE)' | cmp -s - $(CMDLINE_STAMP) || \
@@ -387,9 +405,9 @@ $(DISK_IMG): $(STAGE1) $(STAGE2) $(KERNEL_STRIPPED) $(INITRD) tools/mkimage.py $
 
 .PHONY: all
 all: $(DISK_IMG) $(TEST_IMG) $(TEST_NOAPIC_IMG) $(TEST_NOHPET_IMG) $(TEST_QUIET_IMG) $(PANIC_IMG) $(DEMO_IMG) $(BENCH_IMG) \
-	$(HANG_IMG) $(TRIPLEFAULT_IMG) $(UEFI_IMG) $(UEFI_TEST_IMG) $(UEFI_DEMO_IMG) $(A20_IMGS) \
+	$(HANG_IMG) $(TRIPLEFAULT_IMG) $(PLANTED_IMG) $(UEFI_IMG) $(UEFI_TEST_IMG) $(UEFI_DEMO_IMG) $(A20_IMGS) \
 	$(SHELL_IMG) $(BADINIT_IMG) $(UEFI_SHELL_IMG) $(NOINITRD_IMG) $(BADINITRD_IMG) $(KERNEL_ELF) \
-	$(INITRD)
+	$(INITRD) $(USB_IMG)
 
 # --------------------------------------------------------------------------
 # Running
@@ -445,7 +463,8 @@ debug: $(DISK_IMG) $(KERNEL_ELF)
 HOST_TEST_KERNEL_SRCS := kernel/lib/string.c kernel/lib/printf.c kernel/lib/cmdline.c \
 	kernel/mm/memmap.c kernel/mm/buddy.c kernel/proc/elf.c kernel/acpi/tables.c \
 	kernel/lib/textgrid.c kernel/lib/fbrender.c kernel/lib/font8x8.c kernel/lib/kbdmap.c \
-	kernel/lib/tar.c kernel/fs/tarfs.c kernel/fs/tmpfs.c kernel/drivers/serial.c
+	kernel/lib/tar.c kernel/fs/tarfs.c kernel/fs/tmpfs.c kernel/drivers/serial.c \
+	kernel/drivers/i8042.c
 HOST_TEST_USER_SRCS   := user/lib/lineedit.c
 HOST_TEST_SRCS        := $(sort $(wildcard tests/host/*.c))
 HOST_TEST_BIN         := $(BUILD)/tests/host/run_host_tests
@@ -485,6 +504,8 @@ gdb-test: $(DISK_IMG) $(KERNEL_ELF)
 
 # Drivers whose port I/O the host tests model: tests/host/platform/arch/ comes first.
 $(BUILD)/host/kernel/drivers/serial.o: HOST_CFLAGS += -Itests/host/platform
+# The 8042 driver's TSC is the model's too (platform/core/time.h), so the platform comes first.
+$(BUILD)/host/kernel/drivers/i8042.o: HOST_CFLAGS := -Itests/host/platform $(HOST_CFLAGS)
 
 # The tar reader's tests also read the initrd the build makes.
 $(BUILD)/host/tests/host/test_tar.o: HOST_CFLAGS += -DINITRD_PATH='"$(INITRD)"'
@@ -492,6 +513,7 @@ $(BUILD)/host/tests/host/test_tar.o: HOST_CFLAGS += -DINITRD_PATH='"$(INITRD)"'
 host-test: $(HOST_TEST_BIN) $(INITRD)
 	$(Q)$(HOST_TEST_BIN)
 	$(Q)$(PYTHON) tests/host/test_mkinitrd.py -q
+	$(Q)$(PYTHON) tests/host/test_mkimage.py -q
 
 # The panic run checks the whole crash path: decode, CR2, registers and a
 # backtrace symbolized through the faulting function back to kmain.
@@ -500,18 +522,31 @@ host-test: $(HOST_TEST_BIN) $(INITRD)
 # by PIT channel 2 (no HPET table), APICs with no PIT at all (as on platforms
 # that gate it off), no reference clock at all (must panic, not hang), and the
 # legacy 8259 + PIT ("noapic").
+# QEMU_ACCEL=kvm (CI's kvm job) runs every guest under KVM on the host CPU; see run_tests.py.
+QEMU_CPU := $(if $(filter kvm,$(QEMU_ACCEL)),host,max)
+# What the guest sees at CPUID 0x40000000: the first run proves which accelerator ran it.
+QEMU_SIGNATURE := $(if $(filter kvm,$(QEMU_ACCEL)),KVMKVMKVM,TCGTCGTCGTCG)
+# The brand string the guest must report: the host's under KVM, QEMU's own under TCG.
+QEMU_BRAND := $(if $(filter kvm,$(QEMU_ACCEL)),(AMD|Intel).+,QEMU TCG CPU version 2\.5\+)
+# KVM has no A20 gate: the A20 test builds must find A20 stuck on, and say so.
+A20_OFF_THEN_ON := A20 test: off, then on by $$m
+A20_STUCK_ON    := A20 test: A20 cannot be turned off here; $$m not tested
+A20_EXPECT      := $(if $(filter kvm,$(QEMU_ACCEL)),$(A20_STUCK_ON),$(A20_OFF_THEN_ON))
 X10  := xxxxxxxxxx
 X100 := $(X10)$(X10)$(X10)$(X10)$(X10)$(X10)$(X10)$(X10)$(X10)$(X10)
 qemu-test: $(TEST_IMG) $(TEST_NOAPIC_IMG) $(TEST_NOHPET_IMG) $(TEST_QUIET_IMG) $(PANIC_IMG) $(DEMO_IMG) $(BENCH_IMG) $(HANG_IMG) \
-	  $(TRIPLEFAULT_IMG) $(UEFI_TEST_IMG) $(UEFI_DEMO_IMG) $(A20_IMGS) $(SHELL_IMG) $(BADINIT_IMG) \
+	  $(TRIPLEFAULT_IMG) $(PLANTED_IMG) $(UEFI_TEST_IMG) $(UEFI_DEMO_IMG) $(A20_IMGS) $(SHELL_IMG) $(BADINIT_IMG) \
 	  $(NOINITRD_IMG) $(BADINITRD_IMG) \
-	  $(UEFI_SHELL_IMG)
+	  $(UEFI_SHELL_IMG) $(USB_IMG)
 	$(Q)$(PYTHON) tests/qemu/check_runner.py --hang-image $(HANG_IMG) \
-	  --triplefault-image $(TRIPLEFAULT_IMG) --clean-image $(DEMO_IMG) --log-dir $(BUILD)/logs
+	  --triplefault-image $(TRIPLEFAULT_IMG) --clean-image $(DEMO_IMG) \
+	  --planted-image $(PLANTED_IMG) --panic-image $(BADINIT_IMG) --log-dir $(BUILD)/logs
 	$(Q)$(PYTHON) tests/qemu/run_tests.py --image $(TEST_IMG) --log-dir $(BUILD)/logs --skips 1 \
+	  --expect '^cpu: .* hypervisor=$(QEMU_SIGNATURE)$$' --expect '^cpu: $(QEMU_BRAND)$$' \
 	  --expect 'calibrated against the HPET' \
 	  --expect '^input: PS/2 keyboard on IRQ 1, 8042 config 0x[0-9a-f]+ -> 0x61$$' \
-	  --expect '^input: COM1 receive on IRQ 4$$' --reject 'WARNING: (i8042|input): '
+	  --expect '^input: COM1 receive on IRQ 4$$' --expect '^# 1 [a-z0-9_]+$$' \
+	  --reject 'WARNING: (i8042|input): ' --reject 'done, halted'
 	$(Q)$(PYTHON) -c 'import sys; sys.stdout.buffer.write(bytes(range(240)))' > $(BUILD)/typeahead.bin
 	$(Q)$(PYTHON) tests/qemu/run_tests.py --image $(TEST_IMG) --log-dir $(BUILD)/logs --skips 1 \
 	  --log-suffix typeahead --stdin-file $(BUILD)/typeahead.bin \
@@ -522,6 +557,24 @@ qemu-test: $(TEST_IMG) $(TEST_NOAPIC_IMG) $(TEST_NOHPET_IMG) $(TEST_QUIET_IMG) $
 	  --expect '^input: COM1 receive on IRQ 4$$' -- -machine pc,i8042=off
 	$(Q)$(PYTHON) tests/qemu/run_tests.py --image $(TEST_IMG) --log-dir $(BUILD)/logs --skips 1 \
 	  --memory 4G --expect 'calibrated against the HPET'
+	@# As on a real PC: no isa-debug-exit, so the kernel halts with its summary on screen;
+	@# then with no COM1 and no 8042 either, every test that needs one must skip, not fail.
+	$(Q)$(PYTHON) tests/qemu/run_tests.py --image $(TEST_IMG) --log-dir $(BUILD)/logs --skips 1 \
+	  --log-suffix noexit --without exit-device \
+	  --screen-expect '^# ktest: minios [0-9.]+ \($(CONFIG) build\), BIOS, .+$$' \
+	  --screen-expect '^# ktest: PASS: [0-9]+ passed, 1 skipped, 0 failed, of [0-9]+$$' \
+	  --screen-expect '^# ktest: done, halted \(no QEMU exit device\); power off to restart$$'
+	@# Bare metal as the kernel sees it, with no hypervisor bit in CPUID: it must not touch the
+	@# exit device even though one is there, and halt instead.
+	$(Q)$(PYTHON) tests/qemu/run_tests.py --image $(TEST_IMG) --log-dir $(BUILD)/logs --skips 1 \
+	  --log-suffix nohypervisor --without exit-device --expect '^cpu: .* hypervisor=none$$' \
+	  --screen-expect '^# ktest: PASS: [0-9]+ passed, 1 skipped, 0 failed, of [0-9]+$$' \
+	  --screen-expect '^# ktest: done, halted' \
+	  -- -cpu $(QEMU_CPU),-hypervisor -device isa-debug-exit,iobase=0xf4,iosize=0x04
+	$(Q)$(PYTHON) tests/qemu/run_tests.py --image $(TEST_IMG) --log-dir $(BUILD)/logs --no-tap \
+	  --log-suffix hardware --without exit-device --without serial \
+	  --screen-expect '^# ktest: PASS: [0-9]+ passed, 11 skipped, 0 failed, of [0-9]+$$' \
+	  --screen-expect '^# ktest: done, halted' -- -machine pc,i8042=off
 	$(Q)$(PYTHON) tests/qemu/run_tests.py --image $(TEST_IMG) --log-dir $(BUILD)/logs --skips 3 \
 	  --log-suffix nohpet --expect 'calibrated against the PIT' -- -machine pc,hpet=off
 	$(Q)$(PYTHON) tests/qemu/run_tests.py --image $(TEST_IMG) --log-dir $(BUILD)/logs --skips 4 \
@@ -540,7 +593,7 @@ qemu-test: $(TEST_IMG) $(TEST_NOAPIC_IMG) $(TEST_NOHPET_IMG) $(TEST_QUIET_IMG) $
 	  --log-suffix nolapic --expect '^cpu: .* apic=0 ' \
 	  --expect '^irq: using the 8259 PIC \(the CPU has no local APIC\)$$' \
 	  --expect '^time: tick: PIT at 1000 Hz .*calibrated against the HPET$$' \
-	  --reject '^lapic: ' --reject '^ioapic: ' -- -cpu max,-apic
+	  --reject '^lapic: ' --reject '^ioapic: ' -- -cpu $(QEMU_CPU),-apic
 	$(Q)$(PYTHON) tests/qemu/run_tests.py --image $(DEMO_IMG) --log-dir $(BUILD)/logs --no-tap \
 	  --log-suffix noacpi --expect 'acpi: no RSDP found' \
 	  --expect 'irq: using the 8259 PIC \(no MADT\)' \
@@ -627,7 +680,7 @@ qemu-test: $(TEST_IMG) $(TEST_NOAPIC_IMG) $(TEST_NOHPET_IMG) $(TEST_QUIET_IMG) $
 	  --log-suffix ps2-8259 --type-after '^sh> ' --type 'hello\n' --type-after '^sh> ' --type '\x04' \
 	  --expect '^irq: using the 8259 PIC \(the CPU has no local APIC\)$$' \
 	  --expect '^input: PS/2 keyboard' --expect '^\[exit 42\]$$' --expect 'init exited with status 0' \
-	  --reject '^sh> \nsh> ' -- -cpu max,-apic
+	  --reject '^sh> \nsh> ' -- -cpu $(QEMU_CPU),-apic
 	$(Q)$(PYTHON) tests/qemu/run_tests.py --image $(BADINIT_IMG) --log-dir $(BUILD)/logs --expect-panic \
 	  --expect "cannot start init 'no-such-prog': -2"
 	$(Q)$(PYTHON) tests/qemu/run_tests.py --image $(NOINITRD_IMG) --log-dir $(BUILD)/logs --expect-panic \
@@ -637,7 +690,7 @@ qemu-test: $(TEST_IMG) $(TEST_NOAPIC_IMG) $(TEST_NOHPET_IMG) $(TEST_QUIET_IMG) $
 	  --expect "cannot start init 'init': no initrd to load it from"
 	$(Q)for m in $(A20_METHODS); do \
 	  $(PYTHON) tests/qemu/run_tests.py --image $(BUILD)/disk-a20-$$m.img --log-dir $(BUILD)/logs \
-	    --no-tap --expect "A20 test: off, then on by $$m" \
+	    --no-tap --expect "$(A20_EXPECT)" \
 	    --expect '^input: PS/2 keyboard on IRQ 1' \
 	    --expect 'init exited with status 0' || exit 1; \
 	done
@@ -673,6 +726,17 @@ qemu-test: $(TEST_IMG) $(TEST_NOAPIC_IMG) $(TEST_NOHPET_IMG) $(TEST_QUIET_IMG) $
 	  --expect 'minios-efi: no usable framebuffer \(no linear framebuffer \(Blt only\)\)' \
 	  --expect 'screen: no framebuffer from the loader: no screen console' \
 	  --expect 'init exited with status 0' -- -vga none -device virtio-gpu-pci
+	@# The boot kit's image, from a USB stick on xHCI: SeaBIOS boots its MBR, OVMF its EFI
+	@# system partition; and under the BIOS as on a real PC, with the summary on screen.
+	$(Q)$(PYTHON) tests/qemu/run_tests.py --image $(USB_IMG) --usb --log-dir $(BUILD)/logs \
+	  --log-suffix bios --skips 1 --expect 'calibrated against the HPET' --expect '^loader: BIOS$$'
+	$(Q)$(PYTHON) tests/qemu/run_tests.py --image $(USB_IMG) --usb --uefi --log-dir $(BUILD)/logs \
+	  --log-suffix uefi --skips 1 --expect 'calibrated against the HPET' --expect '^loader: UEFI$$'
+	$(Q)$(PYTHON) tests/qemu/run_tests.py --image $(USB_IMG) --usb --log-dir $(BUILD)/logs --no-tap \
+	  --log-suffix hardware --without exit-device --without serial \
+	  --screen-expect '^# ktest: minios [0-9.]+ \($(CONFIG) build\), BIOS, .+$$' \
+	  --screen-expect '^# ktest: PASS: [0-9]+ passed, 11 skipped, 0 failed, of [0-9]+$$' \
+	  --screen-expect '^# ktest: done, halted' -- -machine pc,i8042=off
 	$(Q)$(PYTHON) tests/qemu/run_tests.py --image $(BENCH_IMG) --log-dir $(BUILD)/logs --no-tap \
 	  --expect 'bench: context switch' --expect 'bench: syscall round trip' \
 	  --expect 'user benchmark exit 0'

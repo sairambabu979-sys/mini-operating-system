@@ -35,6 +35,9 @@ struct cpu_features {
     u32 phys_addr_bits;
     u32 virt_addr_bits;
     char vendor[13];
+    char brand[49]; /* e.g. "Intel(R) Core(TM) i5-8250U CPU @ 1.60GHz"; "" if none */
+    /* The CPUID 0x40000000 signature ("KVMKVMKVM", "TCGTCGTCGTCG"); "" on bare metal. */
+    char hypervisor[13];
 };
 
 /* Fills the global feature set; call once, before paging setup. */

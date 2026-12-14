@@ -250,6 +250,7 @@ keyboard.
 | line editor: editing keys, CR/LF/CRLF, escape sequences, a 200k-byte fuzz against a reference model and the real text grid | host | `tests/host/test_lineedit.c` |
 | queue: order, overflow, a reader sleeping and woken, a byte arriving between a reader's empty check and its sleep, 3000 bytes producer to consumer, two readers | `input_inject()` and a test hook; blocking readers are detached threads with deadlines | `tests/kernel/test_input.c` |
 | 8042: the configuration byte, `Hi\n` through IRQ 1, every printable character, the masked edge, control and extended keys | command `0xD2`, which delivers a set 1 byte as if typed | `tests/kernel/test_input.c` |
+| 8042 start-up against a model controller: `0xD2` echoed, ignored, or echoed changed; no controller | host, the driver's port I/O and TSC modeled | `tests/host/test_i8042.c` |
 | COM1: bytes through IRQ 4, a full FIFO in order, a woken reader, the drain's cap, an error seen by transmit polling | the UART's own loopback, interrupts off | `tests/kernel/test_input.c` |
 | `read()` from ring 3: bad buffers and the check order, blocking, at most 256 bytes, never more than asked, no device, a reader woken by IRQ 1 | `readkeys`, `readmax`, `badptr` | `tests/kernel/test_user.c` |
 | the shell: `[exit N]`, not found, name too long, arguments (`echo a  b`, too many, a builtin with one), `^C`, blank and padded lines, `exit` (not the Ctrl-D behind it), task count restored, Ctrl-D alone, `-ENODEV`; pipelines of two and four, with and without spaces, an error kept out of the pipe, a program that cannot start on either side (a writer of more than a pipe holds must get `-EPIPE`, not wait), a `|` with nothing on one side, a builtin in a pipeline with and without arguments, 9 programs, `wc` and `cat` at the console with LF and CRLF, `wc` on a 16 KiB file by name and through a pipe against counts the test makes, every pipe freed; `<`, `>` and `>>` with and without spaces, alone and in a pipeline, `rm`, and each wrong redirection refused with nothing run or made |  `input_inject()` | `tests/kernel/test_user.c` |
@@ -278,6 +279,17 @@ No test can reach these:
   dead UART: QEMU reports no errors, re-raises IRQ 4 on its own, and its
   UART never reads `0xFF`.
 
-Nothing has run on real hardware. The `0xD2` and loopback tests are
-QEMU-only, and would fail, not skip, on hardware without them. The
-README's limitations list the rest.
+**Typing without QEMU.** The keyboard tests type through command `0xD2`
+and the COM1 tests through the UART's loopback. QEMU has both; a real PC
+may not. `i8042_init()` therefore asks, with the keyboard IRQ still off,
+whether `0xD2` hands back a byte (`0x00`, which no key sends) unchanged.
+A controller that does not echo it, or translates it, keeps its keyboard,
+and the tests that type skip, giving the reason: `no 8042`, `the 8042 does
+not echo command 0xd2`, `no UART at COM1 (its loopback self-test failed)`
+or `no COM1 receive` (`input_test_kbd_unusable()`,
+`input_test_com1_unusable()`). A key typed during the question only makes
+those tests skip. `make test` runs the suite with no 8042 and no COM1,
+where 11 tests skip and none fails.
+
+Nothing has run on real hardware ([../hardware.md](../hardware.md) is
+the kit for that). The README's limitations list the rest.

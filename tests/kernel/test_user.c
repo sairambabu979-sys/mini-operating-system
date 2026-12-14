@@ -394,8 +394,8 @@ KTEST(kbd_irq_wakes_a_blocked_user_reader)
     struct input_stats st;
     int status = -1;
 
-    if (!input_have_kbd())
-        KTEST_SKIP("no 8042");
+    if (input_test_kbd_unusable())
+        KTEST_SKIP(input_test_kbd_unusable());
     input_test_flush();
     input_get_stats(&st);
     u64 before = st.sleeps;

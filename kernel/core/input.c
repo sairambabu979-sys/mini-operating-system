@@ -185,11 +185,29 @@ bool input_have_kbd(void)
     return have_kbd;
 }
 
+const char *input_test_kbd_unusable(void)
+{
+    if (!have_kbd)
+        return "no 8042";
+    if (!i8042_can_fake_kbd())
+        return "the 8042 does not echo command 0xd2";
+    return NULL;
+}
+
+const char *input_test_com1_unusable(void)
+{
+    if (!serial_is_present())
+        return "no UART at COM1 (its loopback self-test failed)";
+    if (!have_com1)
+        return "no COM1 receive";
+    return NULL;
+}
+
 bool input_test_kbd_put(u8 scancode)
 {
     struct input_stats st;
 
-    if (!have_kbd)
+    if (input_test_kbd_unusable())
         return false;
     input_get_stats(&st);
     u64 before = st.scancodes;

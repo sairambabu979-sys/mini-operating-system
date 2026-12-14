@@ -3,9 +3,10 @@
 > Status: **v1.0.0** = M0–M8 · **v1.1.0** = everything merged after it (parts 2–4) ·
 > **v1.2.0** = the keyboard, COM1 input and the shell · **v1.3.0** = arguments for programs ·
 > **v1.4.0** = the initrd, with files programs can read · **v1.4.1** = hardening, and macOS
-> builds · **v1.5.0** = pipes · **v1.6.0** = files you can write, in `/tmp`; §11 records the main
-> additions and fixes, several of which fix v1.0.0 code ·
-> Target: x86_64, single core, QEMU first, never yet booted on real hardware
+> builds · **v1.5.0** = pipes · **v1.6.0** = files you can write, in `/tmp` · **v1.7.0** = the
+> suite under KVM, and a kit for real PCs; §11 records the main additions and fixes, several of
+> which fix v1.0.0 code ·
+> Target: x86_64, single core, QEMU first (TCG and KVM), never yet booted on real hardware
 >
 > This is the plan as written before any code, kept as the record of what was
 > intended. §11 records where the build is known to differ from it, and why.
@@ -580,6 +581,12 @@ or something the implementation taught us.
 |------|-------|
 | Files you can write | Two parts. `/tmp`: a flat directory of files in RAM beside the read-only initrd (there is no disk driver, so they are gone at reboot), at most 32 files and 1 MiB; its core (`kernel/fs/tmpfs.c`) is pure code, host-tested against a model over 20,000 random operations. `open` takes Linux's flags (`O_CREAT`, `O_TRUNC`, `O_APPEND`; 0 is still read-only, so v1.5 programs are unchanged), `write` writes `/tmp` files, `unlink` (syscall 14) removes them, and the initrd answers `-EROFS`. The shell redirects with `<`, `>` and `>>`, and `rm` removes files. The adversarial review found that a write that faulted kept the page it had made, so a failed write took space, and that nothing read a hole; both are now caught by tests. A disk would need a block driver and an on-disk format; these calls would carry over unchanged. See [design/usermode.md](design/usermode.md) and [design/input.md](design/input.md). |
 
+**Built after v1.6.0** (released as v1.7.0)
+
+| Item | Notes |
+|------|-------|
+| KVM, and a kit for real PCs | CI's `kvm` job runs the whole suite again under KVM, `-cpu host`, on GitHub's runners (AMD EPYC 7763 and 9V74, and Intel Xeon 6975P-C, so far), in debug and release; the runner refuses a host without `/dev/kvm`, and the guest must see KVM's CPUID signature. KVM exposed two failures, both in the tests: A20 cannot be turned off under KVM, and a gdb software breakpoint cannot be set before the kernel's page tables exist. The ktest image now works on a real PC: QEMU's exit device is used only if it answers; without it the kernel leaves a summary on screen (version, loader, CPU, counts, first failure) and halts; tests that type through 8042 command `0xD2` or the UART's loopback skip, with the reason, where those do not work. `make usb-image` builds one image a PC boots from a USB stick by BIOS or UEFI. The runner boots QEMU without the exit device, COM1 or the 8042 and reads the VGA text screen through QMP. See [hardware.md](hardware.md) and [design/boot.md](design/boot.md). |
+
 **Learned the hard way** (each one is now covered by a test or a check)
 
 - The early page-table pool sits in the kernel image, whose direct-map
@@ -678,3 +685,15 @@ has a test:
   `CR0.NE` clear, so x87 errors never raised `#MF`.
 - `sleep_ms(1)` could return 130 µs after it was called. Sleeps now add a
   tick, so the requested time is a minimum.
+- A test that caught a fault by jumping out of the handler (`klongjmp`)
+  came back with interrupts off: the handler runs with them off, and a jump
+  is no `iretq`. Every test after `kernel_data_is_not_executable` ran with
+  interrupts off, unnoticed, because QEMU's exit came right after the last
+  one. Running the ktest image without the exit device showed it (the
+  summary was drawn with interrupts off, a panic). `klongjmp` now restores
+  RFLAGS, and the runner fails a test that returns with interrupts off.
+- Under KVM, A20 cannot be turned off, so the A20 test builds halted where
+  TCG had always let them prove their method; and a gdb software
+  breakpoint set at `-S` is an `int3` QEMU must write through page tables
+  that do not exist yet. The first is now reported and the second uses a
+  hardware breakpoint.

@@ -264,6 +264,8 @@ __noreturn void kmain(u64 boot_info_phys)
     if (cmdline_has_flag(boot_info->cmdline, "ktest")) {
         int failed = ktest_run_all();
 
+        if (!qemu_exit_present()) /* a real PC: the summary stays on screen */
+            kprintf("# ktest: done, halted (no QEMU exit device); power off to restart\n");
         qemu_exit(failed ? QEMU_EXIT_FAILURE : QEMU_EXIT_SUCCESS);
     }
 
