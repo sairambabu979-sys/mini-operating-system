@@ -82,6 +82,14 @@ static bool all_zombies(struct task *const *ts, int n)
     return all;
 }
 
+static u64 last_boost(void)
+{
+    struct sched_stats st;
+
+    sched_get_stats(&st);
+    return st.last_boost_tick;
+}
+
 /*
  * Busy threads that never yield must all make progress, and the boot task
  * must get the CPU back from them to stop the test at all: both are only
@@ -98,14 +106,31 @@ static bool all_zombies(struct task *const *ts, int n)
  * measure of it under emulation: iterations per tick follow the host, and
  * a +-25% bound on them failed once on a cold 4 GiB run (host faulting in
  * guest RAM) while instrumented runs showed the ticks exactly equal.
+ *
+ * The window must not straddle a periodic boost. `ran_lately` is
+ * period-relative: a boost clears it for every queued task and only a task
+ * that runs again gets it back, so a boost landing in the window would make
+ * the queued spinners look starved to the forced one and it would lift them,
+ * 7 ticks each at the upper levels. That is the starvation rule doing its
+ * job, but not what this test is about. Waiting for a period's room first
+ * costs at most half a second and makes the forced boost the only one the
+ * spinners see.
  */
 KTEST(cpu_bound_threads_are_preempted_fairly)
 {
-    enum { N = 4 };
+    enum { N = 4, WINDOW_MS = 400, MARGIN_TICKS = 100 };
     volatile bool stop = false;
     struct spin_arg args[N];
     struct task *ts[N];
     u64 deadline = time_ticks() + 2000;
+
+    if (sched_is_mlfq()) {
+        u64 room = time_ms_to_ticks(WINDOW_MS) + MARGIN_TICKS;
+        u64 until = time_ticks() + SCHED_BOOST_TICKS + 100; /* the next boost must fit */
+
+        while (time_ticks() - last_boost() + room > SCHED_BOOST_TICKS && time_ticks() < until)
+            sleep_ms(10);
+    }
 
     /* All queued before any runs: none gets a head start. */
     preempt_disable();
@@ -500,14 +525,6 @@ KTEST(detached_threads_free_themselves)
 /* --- the multi-level feedback queue ------------------------------------------ */
 
 static const u32 slices[SCHED_LEVELS] = SCHED_SLICE_TICKS;
-
-static u64 last_boost(void)
-{
-    struct sched_stats st;
-
-    sched_get_stats(&st);
-    return st.last_boost_tick;
-}
 
 static u8 level_of(struct task *t)
 {

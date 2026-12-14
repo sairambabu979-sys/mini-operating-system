@@ -277,6 +277,14 @@ context all panic.
 | orphan adopted and reaped by `kmain` | re-parenting |
 | 200 threads created and reaped, after a warm-up round of 200; detached threads | all memory is returned: every frame and heap object; a detached thread frees itself |
 
+The fairness test measures across a forced boost, so it first waits until
+the boost period has room for its 400-tick window plus a margin. A periodic
+boost inside the window would clear every queued task's `ran_lately` mark,
+and the forced boost would then lift the spinners it is meant to leave
+alone: 7 ticks each at the upper levels. That is the starvation rule doing
+its job, not a fairness failure, and it is what failed one KVM run in CI
+(ticks 117 107 111 104, 13 apart) before the wait went in.
+
 The four MLFQ tests skip under `sched=rr`, where `make test` runs the
 suite once more.
 

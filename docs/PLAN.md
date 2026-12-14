@@ -666,6 +666,13 @@ or something the implementation taught us.
   had their turn in it stay a slice ahead of those that had not, for good.
   The boost now lifts only tasks that wait or starve, and the fairness
   test forces a boost halfway through.
+- That forced boost assumed it was the only one the threads would see. The
+  marks are period-relative, so on KVM in CI the phase put a periodic boost
+  just before it: the periodic one cleared every queued thread's
+  `ran_lately`, the forced one took three of the four for starved and
+  lifted them 7 ticks each at the upper levels, and the run failed 13 ticks
+  apart. The test now waits until the period has room for its window, so
+  the forced boost is the only one inside it.
 
 **Found by an adversarial audit** of the code after the APIC work. Each fix
 has a test:
