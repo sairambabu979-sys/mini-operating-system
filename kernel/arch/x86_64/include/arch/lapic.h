@@ -77,4 +77,24 @@ void lapic_send_self_ipi(u8 vector);
 /* Sends an NMI to this CPU (physical destination: the self shorthand excludes NMI). */
 void lapic_send_self_nmi(void);
 
+/*
+ * On a CPU smp.c started: enables its local APIC in the boot CPU's mode
+ * and sets it up as lapic_init() set up the boot CPU's. NULL, or why it
+ * cannot be used ("lacks x2APIC mode, ...").
+ */
+const char *lapic_init_ap(void);
+
+/*
+ * IPIs to the CPU with this APIC ID: INIT, a startup IPI that starts it in
+ * real mode at `page` (its address / 4 KiB), a fixed `vector`, and an NMI.
+ * The first three panic if the APIC never sends one; lapic_send_nmi(),
+ * which panic() itself uses, returns false instead. In x2APIC mode a fence
+ * comes first: the ICR write does not wait for earlier stores, and the
+ * target must see what it is sent for.
+ */
+void lapic_send_init(u32 apic_id);
+void lapic_send_startup(u32 apic_id, u8 page);
+void lapic_send_ipi(u32 apic_id, u8 vector);
+bool lapic_send_nmi(u32 apic_id);
+
 #endif /* MINIOS_ARCH_LAPIC_H */

@@ -1,6 +1,6 @@
 # SMP (design)
 
-**Status: part 1 built; parts 2 to 5 proposed.** This is stretch goal 3 in
+**Status: parts 1 and 2 built; parts 3 to 5 proposed.** This is stretch goal 3 in
 [PLAN.md](../PLAN.md#stretch-goals-post-v10-in-priority-order): starting
 the other CPUs, real spinlocks, and a scheduler that uses every CPU. When
 it is built, each section moves into the design document it changes
@@ -34,12 +34,13 @@ Today one `struct percpu` holds the syscall stack, and `preempt_count`,
 globals. All of them become per-CPU, in one array:
 
 ```c
-struct percpu {            /* arch/percpu.h, as part 1 built it */
+struct percpu {            /* arch/percpu.h, as parts 1 and 2 built it */
     u64 kernel_rsp;        /* syscall.asm, through asm-offsets as before */
     u64 user_rsp;
     u32 id;                /* index in cpus[]; 0 is the boot CPU */
     u32 preempt_count;
     u32 irq_depth;
+    u32 ticks;             /* this CPU's timer interrupts */
     bool need_resched;
 };
 
@@ -92,50 +93,62 @@ calibration.
 
 A CPU starts in real mode at a page below 1 MiB, named by the SIPI's
 vector. The PMM never hands out the low 1 MiB, so the kernel takes four
-pages of usable RAM there (the existing `find_free_area()`, over
-`[0x1000, 0x9F000)`): the startup code and its data, and a PML4, PDPT and
-PD. Without four usable pages, which should not happen, the kernel says so
-and runs on one CPU.
+pages of usable RAM there (`pmm_low_area()`: the existing
+`find_free_area()` over `[0x1000, 0x9F000)`, clear of the initrd): the
+startup code and its data, and a PML4, PDPT and PD. Without four usable
+pages, which should not happen, the kernel says so and runs on one CPU.
 
 The startup tables map the low 2 MiB at their identity address, for the
 instructions that run right after paging comes on, and copy the kernel's
 PML4 entries for the upper half. The kernel half is frozen after boot, so
 the copies stay valid.
 
-**The startup code** (`kernel/arch/x86_64/ap_start.asm`, a flat binary
-included in the kernel and copied to the page) does what stage 2 does, in
-one step from real mode to long mode: CR4.PAE, CR3, EFER.LME and EFER.NXE
+**The startup code** (`kernel/arch/x86_64/ap_start.asm`, in `.rodata`:
+copied to the page, never run in place) does what stage 2 does, in one
+step from real mode to long mode: CR4.PAE, CR3, EFER.LME and EFER.NXE
 (the kernel's tables use NX), the GDT, then CR0.PE and CR0.PG together.
-It is assembled at address 0. The boot CPU patches three things when it
-copies it: the GDT's base, the far jump's target, and the data block. In
-64-bit mode it loads the stack from the data block and jumps to the
-kernel's `ap_entry` in the upper half.
+Everything in it is addressed relative to its start, so it has no
+relocations and nothing in it is patched: it works out the GDT's base and
+the far jump's target from CS. The boot CPU fills in only the data block
+at its end: the startup tables, the stack, the CPU's number and
+`ap_entry`'s address. In 64-bit mode it loads the stack from there and
+calls `ap_entry` in the upper half, with RBP zero to end backtraces.
 
-**The boot CPU starts them one at a time.** For each CPU in MADT order it:
+**The boot CPU starts them one at a time.** For each CPU in MADT order,
+skipping itself, a CPU listed twice, and in xAPIC mode an APIC ID from
+255 up (not addressable), it:
 
-1. allocates the CPU's idle task, with its kernel stack, and its IST
-   stacks;
-2. fills the data block: the stack, the CPU's index, `ap_entry`;
-3. sends INIT, waits 10 ms, sends a SIPI, waits 200 µs, and sends a second
-   SIPI if the CPU has not reported (the Intel SDM's sequence);
+1. allocates a kernel stack and three IST stacks, all from `vmalloc()`
+   (part 4 makes the stack its idle task's);
+2. fills the data block;
+3. sends INIT, waits 10 ms, sends a SIPI, waits 200 µs, and sends the
+   second SIPI anyway, as the Intel SDM's sequence does (a CPU the first
+   one started ignores it);
 4. waits up to 200 ms for the CPU to mark itself online. One that does
-   not is reported by APIC ID and left halted; the rest still start.
+   not, or that reports what it lacks, is named by APIC ID and left
+   halted; the rest still start. It gets INIT again first, back to waiting
+   for a SIPI, so that it cannot run on later in the reused startup page,
+   and its stacks are freed.
 
-**On the new CPU, `ap_entry`** loads the kernel's page tables and then
-sets up what the boot CPU set up for itself:
+**On the new CPU, `ap_entry`** sets up what the boot CPU set up for
+itself:
 
-- its GDT, TSS and IST stacks, `lidt` of the shared IDT, and GS_BASE;
-- EFER.NXE and EFER.SCE, the PAT, CR0.WP, CR0.NE and CR0.MP, and CR4.PGE,
-  SMEP, SMAP, OSFXSR, OSXMMEXCPT and MCE, as the boot CPU has them;
-- STAR, LSTAR and FMASK for system calls;
-- its local APIC, in the boot CPU's mode. If the boot CPU is in x2APIC
-  mode, the new CPU switches itself;
+- GS_BASE first, as on the boot CPU, then its GDT, TSS and IST stacks,
+  and `lidt` of the shared IDT;
+- the kernel's page tables, then the boot CPU's PAT, CR0 and CR4, copied
+  as they are: CR0.WP, NE and MP, and CR4.PGE, SMEP, SMAP, OSFXSR,
+  OSXMMEXCPT and MCE. INIT leaves CR0.CD set, so caching comes on here;
+- STAR, LSTAR, FMASK and EFER.SCE for system calls (`syscall_init()`);
+- its local APIC, in the boot CPU's mode (`lapic_init_ap()`). If the boot
+  CPU is in x2APIC mode, the new CPU switches itself;
 - its LAPIC timer, at 1000 Hz with the boot CPU's calibrated count. The
   timer's input clock is the same for every core of a package.
 
-A CPU that lacks a feature the boot CPU uses (NX, SMEP, SMAP, PAT,
-x2APIC) reports it and halts. Then it marks itself online and becomes its
-idle task.
+A CPU that lacks what the boot CPU uses (global pages, the PAT, machine
+checks, SMEP, SMAP, x2APIC) reports it and halts. NX cannot be checked
+first: the startup code needs it. Then the CPU marks itself online and
+halts between interrupts, taking its tick and IPIs; it runs no task until
+part 4.
 
 ## Interrupts and IPIs
 
@@ -144,25 +157,36 @@ vectors:
 
 | Vector | Sent when | Handler |
 |--------|-----------|---------|
-| reschedule | a woken task should run on another CPU (below) | sets that CPU's `need_resched`; the switch comes at the interrupt's exit |
-| TLB flush | another CPU changed a kernel mapping | flushes the range in its mailbox and acknowledges it |
-| NMI | a CPU panics | halts with interrupts off, so the panic's output is the only output |
+| call (`0xFC`, part 2) | `smp_call()`: tests run a function on another CPU | runs it, interrupts off, and acknowledges it |
+| reschedule (part 4) | a woken task should run on another CPU (below) | sets that CPU's `need_resched`; the switch comes at the interrupt's exit |
+| TLB flush (part 3) | another CPU changed a kernel mapping | flushes the range in its mailbox and acknowledges it |
+| NMI (part 2) | a CPU panics | halts with interrupts off, so the panic's output is the only output |
 
-A panic sends an NMI to every other CPU (the "all excluding self"
-shorthand), waits up to 100 ms for them to stop, then prints as now. If
-two CPUs panic at once, the first to set the panic flag prints and the
-other halts. NMIs reach a CPU with interrupts off, so a CPU stuck spinning
-still stops.
+A panic sends an NMI to each other online CPU, waits up to 100 ms for
+them to stop, then prints as now, with one line more: which CPU panicked
+and how many others stopped. It sends them one by one, not with the "all
+excluding self" shorthand, which would also reach CPUs that never
+started: those `cpus=N` left out or that failed, which may sit in
+firmware code the kernel has since reused. If two CPUs panic at once, the
+first to claim the panic prints and the other halts. NMIs reach a CPU
+with interrupts off, so a CPU stuck spinning still stops.
+
+**A panicking CPU knows itself by its APIC ID**, not through GS: it may
+be a CPU still starting, and an NMI can arrive where GS is still, or
+already, the user's (the syscall paths' edges), so the NMI handler reads
+no per-CPU data either.
 
 **An `mfence` comes before every IPI in x2APIC mode.** The ICR write is a
 `wrmsr`, which does not wait for earlier stores. Without the fence, the
 target could take the interrupt before it can see the data it was sent
-for.
+for. **In xAPIC mode an IPI is sent with interrupts off:** the ICR takes
+two writes, and an interrupt handler's IPI between them would take ours.
 
 ## Time
 
-Every CPU's LAPIC timer ticks at 1000 Hz and charges that CPU's running
-task, as the tick does now. Only the boot CPU's tick advances
+Every CPU's LAPIC timer ticks at 1000 Hz and counts in that CPU's
+`struct percpu`; from part 4 it also charges that CPU's running task, as
+the tick does now. Only the boot CPU's tick advances
 `time_ticks()`, wakes sleepers and runs the boost. Each CPU counting its
 own ticks into the shared count would run the clock N times too fast.
 
@@ -259,6 +283,14 @@ Besides the per-CPU state and the interrupts-off sections above:
   context may hold it.
 - **ktest.** Tests run threads on other CPUs, which call `KEXPECT`.
   `current_failures` and `first_failure` get a spinlock.
+- **Interrupt statistics.** Every CPU's tick and IPIs pass through
+  `irq_count()`'s counters, so they count atomically, and so do NMIs.
+  The boot CPU alone reports NMIs: one reporter for one count, and no
+  report lands while a test on the boot CPU holds interrupts off.
+- **The test hooks** `trap_expect()` and `panic_expect()` are global: one
+  armed on one CPU would catch another CPU's trap. No test arms one while
+  another CPU runs its code; part 4, which runs tasks everywhere, makes
+  them per-CPU.
 - **Tests that call `preempt_disable()`** (in `test_sched.c`,
   `test_pipe.c`, `test_user.c` and `test_vmm.c`). On one CPU it stops
   every other thread; with more, it stops none. Where a test relies on
@@ -274,16 +306,18 @@ Each part is one PR that leaves the suite green.
    the console and ktest are made safe. Nothing else changes in
    behaviour. Tests: recursion and the timeout still panic, and the suite
    passes as it is.
-2. **Starting the other CPUs.** The startup code and sequence, `ap_entry`
-   with the per-CPU setup, LAPIC timers, the IPIs, and the panic stop, plus
-   `cpus=N`. Started CPUs run only their idle tasks. Tests under `-smp 2`
-   and `-smp 4`:
-   - every CPU the MADT lists comes online;
+2. **Starting the other CPUs (built).** The startup code and sequence,
+   `ap_entry` with the per-CPU setup, LAPIC timers, the IPIs, and the
+   panic stop, plus `cpus=N`. Started CPUs only take their tick and IPIs.
+   Tests (`tests/kernel/test_smp.c`, run under `-smp 2` and `-smp 4`):
+   - every CPU the MADT lists comes online, and `cpus=2` under `-smp 4`
+     starts two;
    - code run on each CPU by IPI finds the boot CPU's control registers,
-     MSRs and timer rate;
+     MSRs and APIC set-up, and each CPU's tick runs at the boot CPU's rate;
    - IPIs reach every CPU and come back;
    - a lock taken from every CPU at once loses no update;
-   - a panic under `-smp 2` stops the other CPU and prints once.
+   - a panic on CPU 1 while CPU 0 prints stops CPU 0 and prints once
+     (`selftest=smp-panic` under `-smp 2`).
 3. **TLB shootdown.** The mailbox, the protocol and its two rules, in
    `vfree()` and the other unmaps. Tests:
    - a mapping freed on one CPU faults on another afterwards, read by a
@@ -303,9 +337,13 @@ Each part is one PR that leaves the suite green.
 
 ## Testing
 
-`make test` runs the in-kernel suite and the init demo again under QEMU
-`-smp 2` and `-smp 4`, and CI's `kvm` job does the same with real
-parallelism (GitHub's runners have four CPUs). Under TCG, QEMU runs the
+`make test` runs the in-kernel suite again under QEMU `-smp 2` and
+`-smp 4` (BIOS), `-smp 2` (UEFI) and `-smp 4` with `cpus=2`, and `make
+test-x2apic` runs it under `-smp 2` too, where each started CPU switches
+itself to x2APIC mode. On one CPU the three tests that need another skip.
+CI's `kvm` job runs all of it with real parallelism (GitHub's runners have
+four CPUs). The init demo joins the `-smp` runs in part 4, once tasks run
+on every CPU. Under TCG, QEMU runs the
 vCPUs of an x86 guest in parallel threads on an x86 host. On an arm64
 host, such as this Mac, it may run them one at a time, because the
 guest's memory ordering is stronger than the host's. So races get their

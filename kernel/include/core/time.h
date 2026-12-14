@@ -31,6 +31,13 @@ u64 time_ns_per_tick(void);
 /* Local APIC timer input rate after its divider, in Hz (0 in PIT mode). */
 u64 lapic_timer_hz(void);
 
+/*
+ * Starts the tick on a CPU smp.c started, at the boot CPU's calibration.
+ * Every CPU counts its own ticks (struct percpu); only the boot CPU's
+ * advance time_ticks() and run the tick hook.
+ */
+void time_start_ap_tick(void);
+
 /* Ticks since time_init(). Monotonic. */
 u64 time_ticks(void);
 

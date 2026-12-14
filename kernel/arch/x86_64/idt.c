@@ -66,7 +66,11 @@ void idt_init(void)
 {
     for (unsigned v = 0; v < VEC_COUNT; v++)
         set_gate(v, isr_stub_table[v], ist_for_vector(v), 0);
+    idt_load();
+}
 
+void idt_load(void)
+{
     struct idt_ptr idtr = {.limit = sizeof(idt) - 1, .base = (u64)(uptr)idt};
 
     __asm__ volatile("lidt %0" : : "m"(idtr) : "memory");

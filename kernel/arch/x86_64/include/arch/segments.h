@@ -48,12 +48,16 @@ struct tss {
 
 static_assert(sizeof(struct tss) == 104, "64-bit TSS is 104 bytes");
 
-void gdt_init(void);
+/*
+ * Loads this CPU's GDT and TSS. `ist` holds the tops of its IST stacks,
+ * or is NULL for the boot CPU's, which are in .bss.
+ */
+void gdt_init(const uptr *ist);
 
 /* Kernel stack used on interrupts/syscalls arriving from ring 3. */
 void tss_set_kernel_stack(u64 rsp0);
 
-/* Top of an IST stack, for diagnostics ("am I on the #DF stack?"). */
+/* Top of one of this CPU's IST stacks, for diagnostics ("am I on the #DF stack?"). */
 uptr ist_stack_top(enum ist_slot slot);
 
 #endif /* MINIOS_ARCH_SEGMENTS_H */

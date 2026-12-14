@@ -26,6 +26,7 @@ struct percpu {
     u32 id;            /* index in cpus[]; 0 is the boot CPU */
     u32 preempt_count; /* see <core/preempt.h> */
     u32 irq_depth;     /* interrupt handlers running on this CPU */
+    u32 ticks;         /* this CPU's timer interrupts; wraps after 49 days */
     bool need_resched; /* see <core/preempt.h> */
 };
 

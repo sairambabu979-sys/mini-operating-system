@@ -29,6 +29,14 @@ struct pmm_stats {
 /* Called by mm_init() once the direct map is live. */
 void pmm_init(const struct mem_region *map, usize nmap, const struct boot_info *bi);
 
+/*
+ * `bytes` of usable RAM below 1 MiB, page-aligned, for code a CPU starts
+ * in real mode at the page a startup IPI names. The PMM never hands those
+ * pages out and nothing gives them back: the caller owns them for good.
+ * 0 if there is no such area.
+ */
+u64 pmm_low_area(u64 bytes);
+
 /* Returns the physical address of 2^order contiguous, aligned frames, or 0. */
 __must_check u64 pmm_alloc_pages(unsigned order);
 
