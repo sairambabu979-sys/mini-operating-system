@@ -302,7 +302,7 @@ Every rate check, loose or tight, and its bound:
 | `lapic_timer_rate_matches_an_independent_measurement` | APIC path, a PIT present | LAPIC timer counts over 40 ms of TSC time, converted with the TSC rate from the test's PIT window: within 2% of the calibrated rate, plus the endpoint uncertainty of both measurements |
 
 All but the first are in `test_apic.c`. The scheduler's timing tests
-(round-robin CPU time within one slice, sleep lengths counted in ticks)
+(CPU-bound tasks' time within one slice, sleep lengths counted in ticks)
 are in [scheduler.md](scheduler.md).
 
 **The independent PIT measurement.** The two `..._independent_measurement`

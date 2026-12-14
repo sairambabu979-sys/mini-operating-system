@@ -2,8 +2,12 @@
 /*
  * Tasks and the scheduler.
  *
- * Policy: preemptive round robin with a 10-tick (10 ms) time slice. The
- * timer never switches tasks itself; it sets need_resched, and the switch
+ * Policy: a multi-level feedback queue (docs/design/scheduler.md). Three
+ * levels with 2, 5 and 10-tick slices: a task that uses a whole slice of
+ * CPU at its level moves down one, a task that wakes above the running
+ * one preempts it, and once a second tasks that wait or starve go back to
+ * the top. "sched=rr" puts every task on the bottom level: round robin. The timer
+ * never switches tasks itself; it sets need_resched, and the switch
  * happens on interrupt exit (after EOI) or when preemption is re-enabled.
  *
  * Task lifecycle:
@@ -26,7 +30,15 @@
 
 #define TASK_NAME_MAX   16
 #define KSTACK_SIZE     (16ul * 1024)
-#define TIME_SLICE_TICK 10
+#define TIME_SLICE_TICK 10 /* the bottom level's slice, and round robin's */
+#define SCHED_LEVELS    3
+/* Slices in ticks, top level first. */
+#define SCHED_SLICE_TICKS                                                                          \
+    {                                                                                              \
+        2, 5, TIME_SLICE_TICK                                                                      \
+    }
+/* Every task goes back to the top this often, in ticks. */
+#define SCHED_BOOST_TICKS 1000
 /*
  * Live tasks, zombies and the boot and idle tasks included. Creation
  * beyond it fails (-EAGAIN from spawn), so a spawn loop in user mode
@@ -84,9 +96,15 @@ struct task {
     bool sleeping;
     struct list_head all_link;
 
-    u32 time_slice;
+    u32 time_slice; /* ticks left of its slice: refilled when it runs out or the level changes */
     u64 runtime_ticks;
     u64 switches_in;
+
+    u8 level;         /* 0 is the top */
+    bool ran_lately;  /* switched in since the last boost */
+    u64 level_cycles; /* TSC cycles used at this level, added up at each schedule() */
+    u64 ran_since;    /* TSC when it was switched in */
+    u64 woken_tsc;    /* TSC at its last wakeup (the latency benchmark) */
 };
 
 static_assert(__builtin_offsetof(struct task, saved_rsp) == 0, "switch.asm assumes offset 0");
@@ -149,8 +167,15 @@ struct sched_stats {
     u32 tasks;     /* in the task tree */
     u32 allocated; /* counted against TASK_MAX: also those being built or freed */
     u32 runnable;
+    u64 last_boost_tick; /* when every task last went back to the top */
 };
 
 void sched_get_stats(struct sched_stats *out);
+
+/* False under "sched=rr", where every task stays on the bottom level. */
+bool sched_is_mlfq(void);
+
+/* Test hook: the next tick boosts every task to the top, whenever the last boost was. */
+void sched_test_boost_at_next_tick(void);
 
 #endif /* MINIOS_SCHED_SCHED_H */

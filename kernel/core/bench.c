@@ -99,6 +99,65 @@ static void bench_context_switch(void)
     report("context switch (kthread)", r, BATCHES);
 }
 
+static volatile bool hogs_stop;
+
+static int hog(void *arg)
+{
+    (void)arg;
+    while (!hogs_stop)
+        ;
+    return 0;
+}
+
+enum { WAKEUPS_MAX = 1000 };
+static u64 wakeup_cycles[WAKEUPS_MAX];
+static int wakeups;
+
+/* Sleeps 2 ticks at a time for 1.1 s, so that a boost lands in the run. */
+static int timed_sleeper(void *arg)
+{
+    (void)arg;
+    u64 end = time_ticks() + 1100;
+
+    wakeups = 0;
+    while (time_ticks() < end && wakeups < WAKEUPS_MAX) {
+        sleep_ticks(2);
+        wakeup_cycles[wakeups++] = rdtsc() - task_current()->woken_tsc;
+    }
+    return 0;
+}
+
+/*
+ * From a wakeup to running, beside four CPU-bound threads: what the policy
+ * is for. Boot with "bench sched=rr" for round robin's figures.
+ */
+static void bench_wakeup_latency(void)
+{
+    enum { HOGS = 4 };
+    int started = 0;
+
+    hogs_stop = false;
+    for (int i = 0; i < HOGS; i++)
+        started += kthread_create(hog, NULL, "bench-hog", 0) != NULL;
+    sleep_ms(50); /* time for them to sink to the bottom */
+
+    struct task *s = kthread_create(timed_sleeper, NULL, "bench-sleeper", 0);
+
+    if (s)
+        (void)task_wait(s->pid, NULL);
+    hogs_stop = true;
+    for (int i = 0; i < started; i++)
+        (void)task_wait(-1, NULL);
+    if (wakeups == 0)
+        return;
+    sort_u64(wakeup_cycles, wakeups);
+    pr_info("%-32s %8llu us median, %llu us max (%d wakeups, %s)\n",
+            "wakeup latency, 4 busy threads",
+            (unsigned long long)(wakeup_cycles[wakeups / 2] * 1000 / tsc_khz()),
+            (unsigned long long)(wakeup_cycles[wakeups - 1] * 1000 / tsc_khz()), wakeups,
+            sched_is_mlfq() ? "MLFQ" : "round robin");
+}
+
 void bench_run_all(void)
 {
     pr_info("median of %d batches x %d iterations; TSC %llu kHz\n", BATCHES, ITERS,
@@ -106,6 +165,7 @@ void bench_run_all(void)
     bench_pmm();
     bench_kmalloc();
     bench_context_switch();
+    bench_wakeup_latency();
 
     /* The syscall benchmark measures from ring 3 (user/programs/bench.c). */
     int pid = process_spawn("bench");

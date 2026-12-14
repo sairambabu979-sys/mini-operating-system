@@ -2,8 +2,16 @@
 /*
  * Scheduler. See <sched/sched.h> and docs/design/scheduler.md.
  *
+ * Policy: a multi-level feedback queue. The highest level with a runnable
+ * task runs, round robin within it. A task that has used one slice of CPU
+ * at its level, in one piece or in many, moves down one; slices count
+ * ticks, and the TSC charges runs shorter than a tick, which ticks never
+ * see. A task that wakes above the running task preempts it, and the task
+ * it cuts short keeps its place. Once a second, tasks that wait or starve
+ * go back to the top.
+ *
  * Locking: one IRQ-safe lock, sched_lock, protects every task's state, the
- * run queue, the sleep list, wait queues and the task tree. schedule()
+ * run queues, the sleep list, wait queues and the task tree. schedule()
  * takes it, and the task that resumes after the switch releases it, so
  * the lock is held across switch_context. Interrupts stay off throughout.
  *
@@ -21,6 +29,7 @@
 #include <arch/cpu.h>
 #include <arch/irqflags.h>
 #include <arch/segments.h>
+#include <core/boot.h>
 #include <core/irq.h>
 #include <core/klog.h>
 #include <core/panic.h>
@@ -29,6 +38,7 @@
 #include <core/spinlock.h>
 #include <core/time.h>
 #include <fs/file.h>
+#include <lib/cmdline.h>
 #include <lib/errno.h>
 #include <lib/string.h>
 #include <mm/kmalloc.h>
@@ -41,8 +51,21 @@ struct task *switch_context(struct task *prev, struct task *next);
 void task_trampoline(void);
 void sched_task_start(struct task *last);
 
+#define BOTTOM (SCHED_LEVELS - 1)
+
 static struct spinlock sched_lock = SPINLOCK_INIT("sched");
-static struct list_head run_queue = LIST_HEAD_INIT(run_queue);
+/* One FIFO per level, 0 the top. */
+static struct list_head run_queue[SCHED_LEVELS] = {
+    LIST_HEAD_INIT(run_queue[0]),
+    LIST_HEAD_INIT(run_queue[1]),
+    LIST_HEAD_INIT(run_queue[2]),
+};
+static_assert(SCHED_LEVELS == 3, "one initializer per level");
+static const u32 slice_ticks[SCHED_LEVELS] = SCHED_SLICE_TICKS;
+static unsigned top_level;  /* BOTTOM under sched=rr: no task ranks above another */
+static u64 cycles_per_tick; /* TSC */
+static u64 last_boost_tick;
+static bool boost_requested; /* sched_test_boost_at_next_tick() */
 static struct list_head sleep_list = LIST_HEAD_INIT(sleep_list);
 static struct list_head all_tasks = LIST_HEAD_INIT(all_tasks);
 
@@ -80,25 +103,37 @@ static void unlock_sched(irqflags_t flags)
     arch_irq_restore(flags);
 }
 
-/* --- run queue and wakeups (sched_lock held) ------------------------------ */
+/* --- run queues and wakeups (sched_lock held) ----------------------------- */
 
 static void enqueue(struct task *t)
 {
     if (t->on_rq || t == idle_task)
         return;
-    list_push_back(&run_queue, &t->run_link);
+    list_push_back(&run_queue[t->level], &t->run_link);
     t->on_rq = true;
 }
 
+/* The first task of the highest level that has one. */
 static struct task *dequeue(void)
 {
-    if (list_empty(&run_queue))
-        return NULL;
-    struct task *t = list_first_entry(&run_queue, struct task, run_link);
+    for (unsigned level = 0; level < SCHED_LEVELS; level++) {
+        if (list_empty(&run_queue[level]))
+            continue;
+        struct task *t = list_first_entry(&run_queue[level], struct task, run_link);
 
-    list_remove(&t->run_link);
-    t->on_rq = false;
-    return t;
+        list_remove(&t->run_link);
+        t->on_rq = false;
+        return t;
+    }
+    return NULL;
+}
+
+static bool any_queued(void)
+{
+    for (unsigned level = 0; level < SCHED_LEVELS; level++)
+        if (!list_empty(&run_queue[level]))
+            return true;
+    return false;
 }
 
 static void make_runnable(struct task *t)
@@ -127,10 +162,19 @@ static void wake_locked(struct task *t)
      * zombie that gets scheduled, or a freed task still queued). Should it
      * still call schedule(), a RUNNING prev is simply a yield.
      */
-    if (t == current_task)
+    if (t == current_task) {
         t->state = TASK_RUNNING;
-    else
-        make_runnable(t);
+        return;
+    }
+    t->woken_tsc = rdtsc();
+    make_runnable(t);
+    /*
+     * Ranked above the running task, it preempts it: at this interrupt's
+     * exit, or at the next preemption point if a task woke it. A task at
+     * the same level waits its turn.
+     */
+    if (current_task == idle_task || t->level < current_task->level)
+        need_resched = true;
 }
 
 static void wake_queue_locked(struct wait_queue *wq, bool all)
@@ -235,6 +279,8 @@ void sched_admit(struct task *t, unsigned flags)
     }
     list_push_back(&all_tasks, &t->all_link);
     ntasks++;
+    t->level = top_level; /* new tasks start at the top */
+    t->time_slice = slice_ticks[t->level];
     make_runnable(t);
     unlock_sched(irq);
 }
@@ -277,6 +323,31 @@ void sched_task_start(struct task *last)
     cpu_irq_enable();
 }
 
+/*
+ * A task that has used one slice of CPU at its level moves down one. The
+ * tick counts the slice down, so CPU-bound tasks move in step. The TSC
+ * adds up runs that end between ticks, which no tick sees: without it, a
+ * task that slept across every tick would stay on top for ever and
+ * preempt everything below it. At the bottom a used slice is refilled:
+ * round robin. A slice is refilled only once it is used, never at
+ * switch-in, so blocking just before the end buys no fresh one. Returns
+ * whether the slice was used.
+ */
+static bool charge(struct task *t, u64 now)
+{
+    t->level_cycles += now - t->ran_since;
+    bool used = t->time_slice == 0 ||
+                (t->level < BOTTOM && t->level_cycles >= slice_ticks[t->level] * cycles_per_tick);
+
+    if (!used)
+        return false;
+    if (t->level < BOTTOM)
+        t->level++;
+    t->time_slice = slice_ticks[t->level];
+    t->level_cycles = 0;
+    return true;
+}
+
 static void __schedule(bool preempted)
 {
     struct task *prev = current_task;
@@ -290,17 +361,32 @@ static void __schedule(bool preempted)
     lock_sched(&flags);
     need_resched = false;
 
-    if (prev->state == TASK_RUNNING || (preempted && prev->state == TASK_BLOCKED))
+    u64 now = rdtsc();
+    bool used = prev != idle_task && charge(prev, now); /* before queueing: it may move down */
+
+    if (prev->state == TASK_RUNNING || (preempted && prev->state == TASK_BLOCKED)) {
         make_runnable(prev);
-    else if (prev->state == TASK_RUNNABLE)
+        /*
+         * Cut short by a task ranked above it, it keeps its place and the
+         * rest of its slice. At the back, it would wait a whole round for
+         * that rest, then another for its next slice: every cut would cost
+         * it a slice.
+         */
+        if (preempted && !used && prev != idle_task) {
+            list_remove(&prev->run_link);
+            list_push_front(&run_queue[prev->level], &prev->run_link);
+        }
+    } else if (prev->state == TASK_RUNNABLE) {
         enqueue(prev); /* woken between preparing to wait and getting here */
+    }
 
     struct task *next = dequeue();
 
     if (!next)
         next = idle_task;
     next->state = TASK_RUNNING;
-    next->time_slice = TIME_SLICE_TICK;
+    next->ran_since = now;
+    next->ran_lately = true;
 
     if (next == prev) {
         unlock_sched(flags);
@@ -337,7 +423,42 @@ void irq_exit_hook(void)
 
 void sched_yield(void)
 {
-    schedule(); /* RUNNING -> back of the run queue */
+    schedule(); /* RUNNING -> back of its level: only that level or above runs first */
+}
+
+/*
+ * Back to the top with a whole slice: tasks that wait, which may have
+ * stopped being CPU-bound, and tasks that starve, queued without running
+ * since the last boost. Tasks that run stay where they are: lifting them
+ * too would restart their round at the bottom, and those that had their
+ * turn in it would stay a slice ahead of those that had not.
+ */
+static void boost_locked(u64 now)
+{
+    bool lifted_queued = false;
+
+    list_for_each(it, &all_tasks)
+    {
+        struct task *t = list_entry(it, struct task, all_link);
+        bool waiting = t->state == TASK_BLOCKED;
+        bool starved = t->state == TASK_RUNNABLE && !t->ran_lately;
+
+        t->ran_lately = t == current_task; /* it runs on into the next period */
+        if (t == current_task || t == idle_task || t->level == 0 || !(waiting || starved))
+            continue;
+        t->level = 0;
+        t->time_slice = slice_ticks[0];
+        t->level_cycles = 0;
+        if (t->on_rq) {
+            list_remove(&t->run_link);
+            list_push_back(&run_queue[0], &t->run_link);
+            lifted_queued = true;
+        }
+    }
+    if (lifted_queued && current_task != idle_task && current_task->level > 0)
+        need_resched = true;
+    last_boost_tick = now;
+    boost_requested = false;
 }
 
 /* Timer tick, in IRQ context (interrupts off). */
@@ -357,13 +478,15 @@ static void sched_tick(void)
     }
 
     if (current_task == idle_task) {
-        if (!list_empty(&run_queue))
+        if (any_queued())
             need_resched = true;
     } else if (current_task->time_slice > 0) {
         current_task->time_slice--;
         if (current_task->time_slice == 0)
             need_resched = true;
     }
+    if (top_level == 0 && (boost_requested || now - last_boost_tick >= SCHED_BOOST_TICKS))
+        boost_locked(now);
     spin_unlock_raw(&sched_lock);
 }
 
@@ -588,9 +711,22 @@ static int idle_main(void *arg)
 
 void sched_init(void)
 {
+    char policy[8];
+
+    if (cmdline_get(boot_info_get()->cmdline, "sched", policy, sizeof(policy))) {
+        if (strcmp(policy, "rr") == 0)
+            top_level = BOTTOM; /* round robin: every task on the bottom level */
+        else
+            pr_warn("unknown sched=%s ignored\n", policy);
+    }
+    cycles_per_tick = tsc_khz() * 1000 / TIMER_HZ; /* time_init() has calibrated the TSC */
+
     task_init_common(&boot_task, "kmain");
     boot_task.pid = 1;
     boot_task.state = TASK_RUNNING;
+    boot_task.level = top_level;
+    boot_task.time_slice = slice_ticks[top_level];
+    boot_task.ran_since = rdtsc();
     list_push_back(&all_tasks, &boot_task.all_link);
     current_task = &boot_task;
 
@@ -604,10 +740,16 @@ void sched_init(void)
     list_push_back(&all_tasks, &idle_task->all_link); /* counted in ntasks; listed too */
 
     ntasks = 2;
+    last_boost_tick = time_ticks();
     time_set_tick_hook(sched_tick);
     running = true;
-    pr_info("round robin, %u ms slices, %lu KiB kernel stacks\n", TIME_SLICE_TICK,
-            KSTACK_SIZE / 1024);
+    if (top_level == BOTTOM)
+        pr_info("round robin (sched=rr), %u ms slices, %lu KiB kernel stacks\n",
+                slice_ticks[BOTTOM], KSTACK_SIZE / 1024);
+    else
+        pr_info("MLFQ, %d levels (%u/%u/%u ms slices), boost every %d ms, %lu KiB kernel stacks\n",
+                SCHED_LEVELS, slice_ticks[0], slice_ticks[1], slice_ticks[2], SCHED_BOOST_TICKS,
+                KSTACK_SIZE / 1024);
 }
 
 void sched_get_stats(struct sched_stats *out)
@@ -616,10 +758,26 @@ void sched_get_stats(struct sched_stats *out)
     u32 runnable = 0;
 
     lock_sched(&flags);
-    list_for_each(it, &run_queue) runnable++;
+    for (unsigned level = 0; level < SCHED_LEVELS; level++)
+        list_for_each(it, &run_queue[level]) runnable++;
     out->context_switches = context_switches;
     out->tasks = ntasks;
     out->allocated = __atomic_load_n(&nallocated, __ATOMIC_RELAXED);
     out->runnable = runnable;
+    out->last_boost_tick = last_boost_tick;
+    unlock_sched(flags);
+}
+
+bool sched_is_mlfq(void)
+{
+    return top_level == 0;
+}
+
+void sched_test_boost_at_next_tick(void)
+{
+    irqflags_t flags;
+
+    lock_sched(&flags);
+    boost_requested = true;
     unlock_sched(flags);
 }
