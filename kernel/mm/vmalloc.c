@@ -14,7 +14,8 @@
  * walks kernel tables without a lock), so with fresh VA for every kernel
  * stack, each task creation used to cost page-table memory for good: one
  * frame per ~100 tasks, from any user program that spawns in a loop.
- * (On SMP, reuse will also need a TLB shootdown.) The extent of an area
+ * Other CPUs may still cache a freed area's global translations, so its
+ * frames and range come back only after a TLB shootdown. The extent of an area
  * needs no metadata: it ends at the next unmapped page, the following
  * area's guard. A range whose allocation failed never reached a caller:
  * it goes back to the bump pointer if it was the last one taken from it,
@@ -25,6 +26,7 @@
  */
 #include <arch/cpuid.h>
 #include <arch/paging.h>
+#include <arch/smp.h>
 #include <core/panic.h>
 #include <core/spinlock.h>
 #include <lib/string.h>
@@ -32,8 +34,9 @@
 #include <mm/vmalloc.h>
 #include <mm/vmm.h>
 
-#define FREED_MAX  VMALLOC_REUSE_SLOTS
-#define QUARANTINE VMALLOC_QUARANTINE
+#define FREED_MAX   VMALLOC_REUSE_SLOTS
+#define QUARANTINE  VMALLOC_QUARANTINE
+#define UNMAP_BATCH 16 /* pages shot down together: a kernel stack in one go */
 
 struct freed_range {
     uptr base; /* first page after the guard */
@@ -102,6 +105,27 @@ static bool page_mapped(uptr va)
     return vmm_translate(vmm_kernel_space(), va, &pa, &pte);
 }
 
+/*
+ * Unmaps the `npages` mapped pages from `base` and gives their frames back,
+ * each batch once no CPU can still reach it through its TLB.
+ */
+static void unmap_and_free(uptr base, usize npages)
+{
+    u64 frames[UNMAP_BATCH];
+
+    for (usize done = 0; done < npages;) {
+        usize n = MIN(npages - done, (usize)UNMAP_BATCH);
+        uptr va = base + done * PAGE_SIZE_4K;
+
+        for (usize i = 0; i < n; i++)
+            BUG_ON(vmm_unmap_page(vmm_kernel_space(), va + i * PAGE_SIZE_4K, &frames[i]) != 0);
+        tlb_shootdown(va, n);
+        for (usize i = 0; i < n; i++)
+            pmm_free_page(frames[i]);
+        done += n;
+    }
+}
+
 /* Reserves a guard page plus `npages`; returns the first page after the guard, or 0. */
 static uptr reserve_va(usize npages)
 {
@@ -143,12 +167,7 @@ void *vmalloc(usize size)
             if (frame != PMM_ALLOC_FAILED)
                 pmm_free_page(frame);
             /* Roll back what was mapped, then give the range back: it never escaped. */
-            for (usize j = 0; j < i; j++) {
-                u64 pa;
-
-                if (vmm_unmap_page(vmm_kernel_space(), base + j * PAGE_SIZE_4K, &pa) == 0)
-                    pmm_free_page(pa);
-            }
+            unmap_and_free(base, i);
             release_va(base, npages, true);
             return NULL;
         }
@@ -172,16 +191,12 @@ void vfree(void *ptr)
     if (vmm_translate(vmm_kernel_space(), va, &frame, &pte) && (pte & PTE_SW_IOMAP))
         panic("vfree: %p is an iomap() mapping; its frames are not the PMM's", ptr);
 
-    uptr base = va;
+    usize npages = 0;
 
-    while (page_mapped(va)) {
-        u64 pa;
-
-        BUG_ON(vmm_unmap_page(vmm_kernel_space(), va, &pa) != 0);
-        pmm_free_page(pa);
-        va += PAGE_SIZE_4K;
-    }
-    release_va(base, (va - base) / PAGE_SIZE_4K, false);
+    while (page_mapped(va + npages * PAGE_SIZE_4K))
+        npages++; /* the area ends at the next one's guard */
+    unmap_and_free(va, npages);
+    release_va(va, npages, false);
 }
 
 void *iomap(u64 phys, usize size, unsigned flags)
@@ -209,7 +224,8 @@ void *iomap(u64 phys, usize size, unsigned flags)
         return NULL;
     if (vmm_map(vmm_kernel_space(), base, first, npages * PAGE_SIZE_4K,
                 flags | VM_GLOBAL | VM_IOMAP) != 0) {
-        release_va(base, npages, true); /* vmm_map left none of it mapped */
+        tlb_shootdown(base, npages); /* vmm_map took back what it mapped, here only */
+        release_va(base, npages, true);
         return NULL;
     }
     return (void *)(base + (phys - first));

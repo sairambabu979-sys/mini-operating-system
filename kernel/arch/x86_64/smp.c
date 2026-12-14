@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 /*
- * Starting the other CPUs, IPIs to them, and stopping them for a panic.
- * See <arch/smp.h> and docs/design/smp.md.
+ * Starting the other CPUs, IPIs to them, TLB shootdowns, and stopping them
+ * for a panic. See <arch/smp.h> and docs/design/smp.md.
  *
  * The startup code needs four pages below 1 MiB, which the PMM never hands
  * out: the code (ap_start.asm) with its data block, then a PML4, a PDPT and
@@ -28,7 +28,6 @@
 #include <core/klog.h>
 #include <core/panic.h>
 #include <core/printk.h>
-#include <core/spinlock.h>
 #include <core/time.h>
 #include <lib/cmdline.h>
 #include <lib/string.h>
@@ -38,13 +37,14 @@
 #include <proc/process.h>
 #include <sched/sched.h>
 
-#define STARTUP_PAGES   4u
-#define INIT_DELAY_US   10000u /* INIT, then the startup IPIs: the SDM's sequence */
-#define SIPI_DELAY_US   200u
-#define ONLINE_WAIT_MS  200u
-#define CALL_TIMEOUT_MS 1000u
-#define STOP_WAIT_MS    100u
-#define XAPIC_BROADCAST 0xFFu /* xAPIC destination "every CPU": no CPU has this ID */
+#define STARTUP_PAGES        4u
+#define INIT_DELAY_US        10000u /* INIT, then the startup IPIs: the SDM's sequence */
+#define SIPI_DELAY_US        200u
+#define ONLINE_WAIT_MS       200u
+#define CALL_TIMEOUT_MS      1000u
+#define SHOOTDOWN_TIMEOUT_MS 1000u
+#define STOP_WAIT_MS         100u
+#define XAPIC_BROADCAST      0xFFu /* xAPIC destination "every CPU": no CPU has this ID */
 
 extern const u8 ap_start[], ap_start_data[], ap_start_end[]; /* ap_start.asm */
 
@@ -72,8 +72,17 @@ struct call {
 };
 
 static struct call calls[CPU_MAX];
-static struct spinlock call_lock = SPINLOCK_INIT("smp call");
-static u32 parked; /* CPUs stopped by smp_park() */
+static bool calls_out; /* a caller's calls are posted: one caller at a time */
+static u32 parked;     /* CPUs stopped by smp_park() */
+
+static_assert(CPU_MAX <= 32, "a shootdown's waiting set is a u32");
+
+/* Each CPU's shootdown in progress: the range, and the CPUs yet to flush it (bit n: CPU n). */
+static struct {
+    uptr start;
+    usize pages;
+    u32 waiting;
+} shootdowns[CPU_MAX];
 
 u32 smp_cpus(void)
 {
@@ -136,6 +145,7 @@ static u32 parse_cpus(const char *s)
 }
 
 static void call_interrupt(struct trap_frame *frame, void *ctx);
+static void tlb_interrupt(struct trap_frame *frame, void *ctx);
 
 /*
  * Copies the startup code below 1 MiB and builds its page tables. Returns
@@ -168,6 +178,7 @@ static u64 prepare_startup(void)
     boot_cpu.cr4 = read_cr4();
     boot_cpu.pat = cpu_features()->pat ? rdmsr(MSR_PAT) : 0;
     BUG_ON(irq_register_local(VEC_SMP_CALL, call_interrupt, NULL) != 0);
+    BUG_ON(irq_register_local(VEC_TLB_FLUSH, tlb_interrupt, NULL) != 0);
     return low;
 }
 
@@ -331,33 +342,109 @@ static void wait_for(u32 cpu)
     }
 }
 
+/*
+ * Waits for this caller's turn with interrupts on. A spinlock would keep
+ * them off: then a call that shoots down could wait for this CPU, while
+ * this CPU waited for that call.
+ */
+static void claim_calls(void)
+{
+    bool out = false;
+
+    BUG_ON(!arch_irqs_enabled());
+    while (!__atomic_compare_exchange_n(&calls_out, &out, true, false, __ATOMIC_ACQUIRE,
+                                        __ATOMIC_RELAXED)) {
+        out = false;
+        cpu_pause();
+    }
+}
+
 void smp_call(u32 cpu, void (*fn)(void *), void *arg)
 {
     BUG_ON(cpu >= ncpus);
-    irqflags_t flags = spin_lock_irqsave(&call_lock);
+    claim_calls();
 
-    if (cpu == this_cpu_id()) {
+    irqflags_t flags = arch_irq_save();
+    bool here = cpu == this_cpu_id();
+
+    if (here)
         fn(arg);
-    } else {
+    else
         post(cpu, fn, arg);
+    arch_irq_restore(flags);
+    if (!here)
         wait_for(cpu);
-    }
-    spin_unlock_irqrestore(&call_lock, flags);
+    __atomic_store_n(&calls_out, false, __ATOMIC_RELEASE);
 }
 
 void smp_call_all(void (*fn)(void *), void *arg)
 {
-    irqflags_t flags = spin_lock_irqsave(&call_lock);
+    claim_calls();
+
+    irqflags_t flags = arch_irq_save();
     u32 me = this_cpu_id();
 
     for (u32 cpu = 0; cpu < ncpus; cpu++)
         if (cpu != me)
             post(cpu, fn, arg);
     fn(arg);
+    arch_irq_restore(flags);
     for (u32 cpu = 0; cpu < ncpus; cpu++)
         if (cpu != me)
             wait_for(cpu);
-    spin_unlock_irqrestore(&call_lock, flags);
+    __atomic_store_n(&calls_out, false, __ATOMIC_RELEASE);
+}
+
+/* --- TLB shootdowns --------------------------------------------------------- */
+
+/* Flushes here every range another CPU is waiting for this one to flush, and says so. */
+static void serve_shootdowns(void)
+{
+    u32 bit = 1u << this_cpu_id();
+
+    for (u32 cpu = 0; cpu < ncpus; cpu++) {
+        if (!(__atomic_load_n(&shootdowns[cpu].waiting, __ATOMIC_ACQUIRE) & bit))
+            continue;
+        for (usize i = 0; i < shootdowns[cpu].pages; i++)
+            invlpg(shootdowns[cpu].start + i * PAGE_SIZE_4K);
+        __atomic_fetch_and(&shootdowns[cpu].waiting, ~bit, __ATOMIC_RELEASE);
+    }
+}
+
+static void tlb_interrupt(struct trap_frame *frame, void *ctx)
+{
+    (void)frame;
+    (void)ctx;
+    serve_shootdowns();
+}
+
+void tlb_shootdown(uptr start, usize pages)
+{
+    irqflags_t flags = arch_irq_save(); /* one CPU to the end: its slot is in use */
+    u32 me = this_cpu_id();
+    u32 online = ncpus >= 32 ? ~0u : (1u << ncpus) - 1;
+    u32 others = online & ~(1u << me);
+
+    if (others) {
+        shootdowns[me].start = start;
+        shootdowns[me].pages = pages;
+        __atomic_store_n(&shootdowns[me].waiting, others, __ATOMIC_RELEASE);
+        for (u32 cpu = 0; cpu < ncpus; cpu++)
+            if (others & (1u << cpu))
+                lapic_send_ipi(apic_ids[cpu], VEC_TLB_FLUSH);
+
+        u64 begin = rdtsc();
+        u32 left;
+
+        while ((left = __atomic_load_n(&shootdowns[me].waiting, __ATOMIC_ACQUIRE)) != 0) {
+            serve_shootdowns(); /* a CPU this one waits for may be waiting for this one */
+            if (rdtsc() - begin > tsc_khz() * SHOOTDOWN_TIMEOUT_MS)
+                panic("tlb: CPU %u has not flushed %#lx (%lu pages) within %u ms",
+                      (u32)__builtin_ctz(left), start, pages, SHOOTDOWN_TIMEOUT_MS);
+            cpu_pause();
+        }
+    }
+    arch_irq_restore(flags);
 }
 
 /* --- stopping them ---------------------------------------------------------- */

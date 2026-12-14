@@ -54,6 +54,7 @@ enum {
     VEC_FIRST_IRQ = 32,     /* ISA IRQ n arrives on VEC_FIRST_IRQ + n, through either controller */
     VEC_FIRST_LOCAL = 0xF0, /* local APIC sources: the highest priority class */
     VEC_APIC_TIMER = 0xF0,
+    VEC_TLB_FLUSH = 0xFB, /* tlb_shootdown(): forget unmapped kernel pages */
     VEC_SMP_CALL = 0xFC,  /* smp_call(): run a function on another CPU */
     VEC_APIC_TEST = 0xFD, /* self-IPI target for the APIC tests */
     VEC_APIC_ERROR = 0xFE,

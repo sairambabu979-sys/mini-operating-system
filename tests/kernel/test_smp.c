@@ -1,19 +1,19 @@
 // SPDX-License-Identifier: MIT
 /*
- * The other CPUs (docs/design/smp.md, part 2): every one the MADT lists
- * comes online, set up as the boot CPU is; IPIs reach each one and come
- * back; and a spinlock holds when every CPU takes it at once. On one CPU
- * the last three skip: make test runs the suite again under -smp 2 and
- * -smp 4.
- *
- * What the other CPUs touch here is static. Until TLB shootdowns (part
- * 3), a task stack's translation could outlive the stack in their TLBs.
+ * The other CPUs (docs/design/smp.md, parts 2 and 3): every one the MADT
+ * lists comes online, set up as the boot CPU is; IPIs reach each one and
+ * come back; a spinlock holds when every CPU takes it at once; and a
+ * kernel mapping freed on one CPU is gone on every one, even when they all
+ * free at once. On one CPU the tests that need another skip: make test
+ * runs the suite again under -smp 2 and -smp 4.
  */
 #include <acpi/acpi.h>
 #include <arch/cpu.h>
 #include <arch/cpuid.h>
+#include <arch/extable.h>
 #include <arch/lapic.h>
 #include <arch/msr.h>
+#include <arch/paging.h>
 #include <arch/percpu.h>
 #include <arch/smp.h>
 #include <arch/trap.h>
@@ -23,6 +23,7 @@
 #include <core/spinlock.h>
 #include <core/time.h>
 #include <lib/cmdline.h>
+#include <mm/vmalloc.h>
 #include <mm/vmm.h>
 #include <sched/sched.h>
 
@@ -223,4 +224,85 @@ KTEST(smp_lock_taken_from_every_cpu_at_once_loses_no_update)
     hammer_arrived = 0;
     smp_call_all(hammer, NULL);
     KEXPECT_EQ(hammer_count, (u64)smp_cpus() * HAMMER_ROUNDS);
+}
+
+#define PROBE_MAGIC 0x5EED5EED5EED5EEDull
+
+static uptr probe_addr;
+static struct {
+    bool ok;
+    u64 value;
+} probed[CPU_MAX];
+
+static void probe_on_cpu(void *arg)
+{
+    u32 cpu = this_cpu_id();
+
+    (void)arg;
+    probed[cpu].ok = probe_read_u64(probe_addr, &probed[cpu].value);
+}
+
+/*
+ * Every CPU reads a vmalloc page, so its TLB holds the translation. After
+ * vfree() on this CPU, every one must fault on it, which the probe's
+ * exception-table fixup reports. Without the shootdown, the other CPUs
+ * would still read the freed frame: the translation is global.
+ */
+KTEST(smp_freed_mapping_faults_on_every_cpu)
+{
+    u64 *p = vmalloc(PAGE_SIZE_4K);
+
+    KEXPECT(p != NULL);
+    if (!p)
+        return;
+    *p = PROBE_MAGIC;
+    probe_addr = (uptr)p;
+    smp_call_all(probe_on_cpu, NULL);
+    for (u32 cpu = 0; cpu < smp_cpus(); cpu++) {
+        KEXPECT(probed[cpu].ok);
+        KEXPECT_EQ(probed[cpu].value, PROBE_MAGIC);
+    }
+    vfree(p);
+    smp_call_all(probe_on_cpu, NULL);
+    for (u32 cpu = 0; cpu < smp_cpus(); cpu++)
+        KEXPECT(!probed[cpu].ok);
+}
+
+static void *areas[CPU_MAX];
+static u32 freeing;
+
+/* On every CPU at once, interrupts off: each frees its own area, shooting down at the others. */
+static void free_own_area(void *arg)
+{
+    u64 deadline = rdtsc() + tsc_khz() * 1000;
+
+    (void)arg;
+    __atomic_fetch_add(&freeing, 1, __ATOMIC_ACQ_REL);
+    while (__atomic_load_n(&freeing, __ATOMIC_ACQUIRE) < smp_cpus() && rdtsc() < deadline)
+        cpu_pause();
+    vfree(areas[this_cpu_id()]);
+}
+
+/*
+ * Each CPU waits for the others' acknowledgments with interrupts off, so
+ * each finishes only because its wait also flushes for the others. A
+ * deadlock ends in the shootdown's timeout panic.
+ */
+KTEST(smp_shootdowns_from_every_cpu_at_once_all_finish)
+{
+    u32 n = smp_cpus();
+    u64 pa, pte;
+
+    if (n < 2)
+        KTEST_SKIP("one CPU");
+    for (u32 cpu = 0; cpu < n; cpu++) {
+        areas[cpu] = vmalloc(PAGE_SIZE_4K);
+        KEXPECT(areas[cpu] != NULL);
+        if (!areas[cpu])
+            return;
+    }
+    freeing = 0;
+    smp_call_all(free_own_area, NULL);
+    for (u32 cpu = 0; cpu < n; cpu++)
+        KEXPECT(!vmm_translate(vmm_kernel_space(), (uptr)areas[cpu], &pa, &pte));
 }

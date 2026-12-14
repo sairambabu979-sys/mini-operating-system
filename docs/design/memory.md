@@ -179,7 +179,10 @@ slowly cost page-table memory for good: about one frame per 100 tasks,
 which any user program that spawns in a loop could drive. Kernel stacks
 are the only regular vmalloc users, and the scheduler checks at build time
 that `TASK_MAX` plus the quarantine fits in the ring, so stack VA stays
-bounded. (On SMP, reuse will also need a TLB shootdown.)
+bounded. Other CPUs can still cache a freed area's translations, which are
+global and so outlive a CR3 load: `vfree()` unmaps, then has every CPU
+flush them (`tlb_shootdown()`, [smp.md](smp.md)), and only then gives the
+frames and the range back.
 
 An area needs no metadata: it ends at the next unmapped page. `vfree()`
 of anything but an area's first page panics. A failed `vmalloc()` or

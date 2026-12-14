@@ -1,6 +1,6 @@
 # SMP (design)
 
-**Status: parts 1 and 2 built; parts 3 to 5 proposed.** This is stretch goal 3 in
+**Status: parts 1 to 3 built; parts 4 and 5 proposed.** This is stretch goal 3 in
 [PLAN.md](../PLAN.md#stretch-goals-post-v10-in-priority-order): starting
 the other CPUs, real spinlocks, and a scheduler that uses every CPU. When
 it is built, each section moves into the design document it changes
@@ -47,8 +47,9 @@ struct percpu {            /* arch/percpu.h, as parts 1 and 2 built it */
 extern struct percpu cpus[CPU_MAX];
 ```
 
-`current` and the idle task join it in part 4, the TLB shootdown mailbox
-in part 3. Each CPU points GS_BASE at its own entry, so the entry code
+`current` and the idle task join it in part 4. The TLB shootdown slots
+(part 3) are an array in `smp.c` instead, since every CPU reads every
+one. Each CPU points GS_BASE at its own entry, so the entry code
 keeps using `[gs:PERCPU_KERNEL_RSP]` unchanged; `percpu_init()` is the
 first thing `kmain` does, since every spinlock reads the CPU's id through
 GS. In C, `this_cpu_id()` reads it.
@@ -159,7 +160,7 @@ vectors:
 |--------|-----------|---------|
 | call (`0xFC`, part 2) | `smp_call()`: tests run a function on another CPU | runs it, interrupts off, and acknowledges it |
 | reschedule (part 4) | a woken task should run on another CPU (below) | sets that CPU's `need_resched`; the switch comes at the interrupt's exit |
-| TLB flush (part 3) | another CPU changed a kernel mapping | flushes the range in its mailbox and acknowledges it |
+| TLB flush (`0xFB`, part 3) | another CPU unmapped kernel pages | flushes every range waiting for it and says so |
 | NMI (part 2) | a CPU panics | halts with interrupts off, so the panic's output is the only output |
 
 A panic sends an NMI to each other online CPU, waits up to 100 ms for
@@ -200,34 +201,46 @@ task. A CPU that ran it has flushed it by switching away, and a process
 is torn down only after its CPU has switched to the kernel's tables.
 
 **Kernel mappings are global**, so their entries survive a CR3 load on
-every CPU that used them. They change in `vfree()` (kernel stacks, mostly),
-when `vmalloc()` or `iomap()` takes back a failed range, and anywhere else
-`vmm_unmap_page()` is called on the kernel's space. Adding a mapping needs
-no flush, since x86 does not cache missing entries.
-[memory.md](memory.md) already notes that reusing freed `vmalloc` space
-will need this.
+every CPU that used them. Only `vmalloc.c` takes one away: `vfree()`
+(kernel stacks, mostly), and `vmalloc()` or `iomap()` taking back a failed
+range. Adding a mapping needs no flush, since x86 does not cache missing
+entries.
 
-When a kernel mapping goes:
+When a kernel mapping goes (`tlb_shootdown()`):
 
-1. the CPU changes the page tables and flushes its own entries;
-2. it writes the range into every other online CPU's mailbox, sends each
-   a TLB flush IPI, and waits for every one to acknowledge;
+1. the CPU changes the page tables and flushes its own entries, which
+   `vmm_unmap_page()` does;
+2. it writes the range into its own slot, marks every other online CPU as
+   waiting there (one bit each), sends each a TLB flush IPI, and waits
+   until each has flushed the range and cleared its bit;
 3. only then do the frames go back to the PMM, and the range to
-   `vmalloc`'s ring.
+   `vmalloc`'s ring. `vfree()` does this 16 pages at a time, so a kernel
+   stack takes one shootdown.
+
+A slot per CPU that shoots down, rather than a mailbox per CPU that
+flushes, lets any number of CPUs shoot down at once without a lock.
 
 Two rules keep this from deadlocking:
 
 - **No shootdown with a spinlock held.** Spinlocks spin with interrupts
   off, so a CPU waiting for a lock the initiator holds would never take
-  the IPI. `vfree()` unmaps under its locks, drops them, and then shoots
-  down.
-- **A CPU waiting for acknowledgments serves its own mailbox.** Two CPUs
-  can shoot down at once, each with interrupts off (a detached task's
-  stack is freed in `finish_switch()`, interrupts off). Each then
-  acknowledges the other from its wait loop.
+  the IPI. `vfree()` takes its locks only around each step and shoots
+  down between them, and its callers hold none: `finish_switch()` frees a
+  dead task's stack after it drops `sched_lock`, and `task_wait()` after
+  it drops it too.
+- **A CPU waiting for acknowledgments serves the shootdowns sent to it.**
+  Two CPUs can shoot down at once, each with interrupts off (a detached
+  task's stack is freed in `finish_switch()`, interrupts off). Each then
+  flushes for the other from its wait loop.
+
+`smp_call()` had to follow the first rule too. It let one caller at a
+time in with a spinlock and waited holding it, so a call that shot down
+could wait for the caller's CPU while that CPU waited for the call. It now
+claims its turn with an atomic flag and waits with interrupts on, so the
+caller's CPU keeps flushing.
 
 The wait is bounded too. A CPU that never acknowledges is named in a
-panic.
+panic: `tlb: CPU n has not flushed ... within 1000 ms`.
 
 ## The scheduler on every CPU
 
@@ -318,11 +331,11 @@ Each part is one PR that leaves the suite green.
    - a lock taken from every CPU at once loses no update;
    - a panic on CPU 1 while CPU 0 prints stops CPU 0 and prints once
      (`selftest=smp-panic` under `-smp 2`).
-3. **TLB shootdown.** The mailbox, the protocol and its two rules, in
-   `vfree()` and the other unmaps. Tests:
-   - a mapping freed on one CPU faults on another afterwards, read by a
+3. **TLB shootdown (built).** The slots, the protocol and its two rules,
+   in `vfree()` and the other unmaps. Tests:
+   - a mapping freed on one CPU faults on every CPU afterwards, read by a
      probe with an exception-table fixup;
-   - two CPUs shooting down at once both finish.
+   - every CPU shooting down at once, interrupts off, all finish.
 4. **The scheduler on every CPU.** Per-CPU `current` and idle,
    `running_on`, wakeup placement, reschedule IPIs and pinning. The whole
    suite passes under `-smp 1`, `2` and `4`. Tests:
@@ -340,7 +353,7 @@ Each part is one PR that leaves the suite green.
 `make test` runs the in-kernel suite again under QEMU `-smp 2` and
 `-smp 4` (BIOS), `-smp 2` (UEFI) and `-smp 4` with `cpus=2`, and `make
 test-x2apic` runs it under `-smp 2` too, where each started CPU switches
-itself to x2APIC mode. On one CPU the three tests that need another skip.
+itself to x2APIC mode. On one CPU the four tests that need another skip.
 CI's `kvm` job runs all of it with real parallelism (GitHub's runners have
 four CPUs). The init demo joins the `-smp` runs in part 4, once tasks run
 on every CPU. Under TCG, QEMU runs the
