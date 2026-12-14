@@ -18,6 +18,7 @@
 #include <acpi/acpi.h>
 #include <arch/irqflags.h>
 #include <arch/lapic.h>
+#include <arch/percpu.h>
 #include <core/boot.h>
 #include <core/irq.h>
 #include <core/klog.h>
@@ -36,6 +37,7 @@ static volatile u64 ticks;
 static u64 ns_per_tick;
 static u64 tsc_freq_khz;
 static u64 lapic_freq_hz;
+static u32 lapic_tick_count; /* timer counts per tick: the same on every CPU */
 static enum tick_source tick_source;
 static enum ref_clock ref_clock;
 static void (*tick_hook)(void);
@@ -44,6 +46,9 @@ static void tick_interrupt(struct trap_frame *frame, void *ctx)
 {
     (void)frame;
     (void)ctx;
+    percpu_inc(ticks);
+    if (this_cpu_id() != 0)
+        return; /* one clock: N CPUs counting into it would run it N times too fast */
     ticks++;
     if (tick_hook)
         tick_hook();
@@ -224,8 +229,14 @@ static void start_lapic_tick(void)
               (unsigned long long)lapic_freq_hz, TIMER_HZ);
     ns_per_tick = (u64)count * 1000000000ull / lapic_freq_hz;
     BUG_ON(irq_register_local(VEC_APIC_TIMER, tick_interrupt, NULL) != 0);
+    lapic_tick_count = count;
     lapic_timer_start_periodic(VEC_APIC_TIMER, count);
     tick_source = TICK_LAPIC;
+}
+
+void time_start_ap_tick(void)
+{
+    lapic_timer_start_periodic(VEC_APIC_TIMER, lapic_tick_count);
 }
 
 static void start_pit_tick(void)

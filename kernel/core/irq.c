@@ -226,7 +226,7 @@ __attribute__((weak)) void irq_exit_hook(void)
 
 static void run_handler(struct irq_slot *s, struct trap_frame *frame, const char *what, u64 id)
 {
-    s->count++;
+    __atomic_fetch_add(&s->count, 1, __ATOMIC_RELAXED); /* every CPU's tick lands here */
     percpu_inc(irq_depth);
     if (s->handler)
         s->handler(frame, s->ctx);
@@ -241,10 +241,10 @@ static void dispatch_local(struct trap_frame *frame)
 
     switch (vector) {
     case VEC_APIC_SPURIOUS:
-        spurious++; /* never in service: no EOI */
+        __atomic_fetch_add(&spurious, 1, __ATOMIC_RELAXED); /* never in service: no EOI */
         return;
     case VEC_APIC_ERROR:
-        apic_errors++;
+        __atomic_fetch_add(&apic_errors, 1, __ATOMIC_RELAXED);
         pr_warn("local APIC error, ESR %#x\n", lapic_read_esr());
         lapic_eoi();
         return;
@@ -276,7 +276,7 @@ void irq_dispatch(struct trap_frame *frame)
     unsigned line = (unsigned)(vector - VEC_FIRST_IRQ);
 
     if (chip->spurious(line)) {
-        spurious++;
+        __atomic_fetch_add(&spurious, 1, __ATOMIC_RELAXED);
         return;
     }
     run_handler(&slots[line], frame, "IRQ", line);

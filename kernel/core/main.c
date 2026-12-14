@@ -9,6 +9,7 @@
 #include <arch/paging.h>
 #include <arch/percpu.h>
 #include <arch/segments.h>
+#include <arch/smp.h>
 #include <arch/trap.h>
 #include <boot/boot_info.h>
 #include <core/bench.h>
@@ -160,6 +161,8 @@ static void run_selftest(const char *cmdline)
 
     if (!cmdline_get(cmdline, "selftest", which, sizeof(which)))
         return;
+    if (strcmp(which, "smp-panic") == 0)
+        return; /* it needs the other CPUs: kmain runs it once they are up */
     if (strcmp(which, "panic") == 0) {
         pr_info("selftest: provoking a kernel page fault\n");
         selftest_page_fault();
@@ -221,13 +224,15 @@ static __noreturn void run_init(const char *cmdline)
 
 __noreturn void kmain(u64 boot_info_phys)
 {
+    char selftest[16];
+
     percpu_init(0); /* first: every spinlock reads this CPU's id through GS */
     serial_init();
     boot_info = validate_boot_info(boot_info_phys);
     apply_cmdline(boot_info->cmdline);
 
     /* CPU tables first: from here on, any fault produces a decoded panic. */
-    gdt_init();
+    gdt_init(NULL);
     idt_init();
     nmi_enable();
     run_selftest(boot_info->cmdline);
@@ -244,6 +249,10 @@ __noreturn void kmain(u64 boot_info_phys)
     syscall_init();
     sched_init();
     cpu_irq_enable();
+    smp_init(); /* with interrupts on: the boot CPU's tick runs while each CPU takes 10 ms to start */
+    if (cmdline_get(boot_info->cmdline, "selftest", selftest, sizeof(selftest)) &&
+        strcmp(selftest, "smp-panic") == 0)
+        smp_selftest_panic();
     console_go_live(); /* screen drawing leaves interrupts on from here */
     console_start_thread();
 

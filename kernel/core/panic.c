@@ -6,9 +6,11 @@
  */
 #include <arch/cpu.h>
 #include <arch/extable.h>
+#include <arch/lapic.h>
 #include <arch/msr.h>
 #include <arch/paging.h>
 #include <arch/setjmp.h>
+#include <arch/smp.h>
 #include <arch/trap.h>
 #include <core/ksyms.h>
 #include <core/panic.h>
@@ -136,18 +138,48 @@ static __noreturn void panic_finish(void)
     cpu_halt_forever();
 }
 
-/* A second panic while printing the first would only recurse: stop now. */
+/*
+ * The CPU printing a panic, as its APIC ID + 1; 0 before any panic. A CPU
+ * knows itself by its APIC ID here, not this_cpu_id(): it may be one still
+ * starting, and an NMI can arrive where GS is still, or already, the
+ * user's (the syscall paths' edges).
+ */
+static u32 owner;
+
+static u32 this_cpu_tag(void)
+{
+    return lapic_active() ? lapic_boot_id() + 1 : 1; /* before the APIC: one CPU */
+}
+
+bool panic_on_other_cpu(void)
+{
+    return panicking && this_cpu_tag() != __atomic_load_n(&owner, __ATOMIC_ACQUIRE);
+}
+
+/*
+ * The first CPU to panic prints, once it has stopped the others: then its
+ * output is the only output. Another that panics meanwhile halts, and the
+ * first one's NMI finds it. A second panic on the CPU printing the first
+ * would only recurse: stop now.
+ */
 static void enter_panic(void)
 {
+    u32 me = this_cpu_tag(), none = 0;
+
     cpu_irq_disable();
-    if (panicking) {
+    if (!__atomic_compare_exchange_n(&owner, &none, me, false, __ATOMIC_ACQ_REL,
+                                     __ATOMIC_ACQUIRE)) {
+        if (none != me)
+            cpu_halt_forever();
         kprintf("\nrecursive panic, halting\n");
         if (exit_on_panic)
             qemu_exit(QEMU_EXIT_FAILURE);
         cpu_halt_forever();
     }
     panicking = true;
+    smp_stop_others(); /* before the banner: after it, no other CPU prints */
     kprintf("\n======================== KERNEL PANIC ========================\n");
+    smp_report_stop();
 }
 
 __noreturn void panic(const char *fmt, ...)

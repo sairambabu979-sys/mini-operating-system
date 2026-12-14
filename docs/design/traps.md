@@ -15,9 +15,11 @@ Sources: `kernel/arch/x86_64/{gdt,idt,traps,extable}.c`, `isr.asm`,
 | `0x28` | user code, 64-bit | `SYSRET` loads `CS = base + 16` |
 | `0x30` | TSS (16 bytes) | ring-0 stack for user→kernel entries, IST stacks |
 
-IST stacks: `#DF` (IST1), NMI (IST2), `#MC` (IST3), 16 KiB each. These
+IST stacks: `#DF` (IST1), NMI (IST2), `#MC` (IST3), 16 KiB each, per
+CPU; so are the GDT and TSS ([smp.md](smp.md)). These
 exceptions can arrive when the current stack is unusable, and a handler
 that runs on a broken stack escalates straight to a triple fault. The
+other CPUs' come from `vmalloc`, with guard pages. The boot CPU's
 three are one array in `.bss`, with no guard pages: an NMI or `#MC`
 handler that overflowed its stack would write into the one below it, and
 the `#DF` handler into whatever precedes the array, with no fault. The
@@ -60,7 +62,7 @@ Checked top to bottom:
 | A test armed `trap_expect()` for this vector | record vector, error code, CR2 and handler RSP; resume via fixup or `klongjmp` (which restores the RFLAGS `ksetjmp` saw: the handler runs with interrupts off, and no `iretq` restores them; without it, every test after the first such jump ran with interrupts off) |
 | Any exception from user mode except NMI and `#MC` (`#BP` included) | `process_kill_on_fault()`: log, kill the process with status `128 + vector` |
 | `#BP` from kernel mode | log, count, continue (the saved RIP already points past `int3`) |
-| NMI, from either mode | count it and record its RIP, continue; reported later (below) |
+| NMI, from either mode | count it and record its RIP, continue; reported later (below). While another CPU prints a panic, stop for good: that CPU's NMI asked this one to ([smp.md](smp.md)) |
 | Kernel fault at an exception-table address | resume at the fixup |
 | Anything else from kernel mode, and `#MC` from user mode | `panic_trap()` |
 
@@ -75,7 +77,9 @@ would deadlock, or, with recursion detection, panic. The handler only
 counts it and records the RIP. `trap_report_nmis()` prints `N NMI(s)
 received, the last at ...` after the EOI of the next maskable interrupt
 that runs a handler (the timer tick at the latest). That one cannot arrive
-while a spinlock is held, because spinlocks keep interrupts off.
+while a spinlock is held, because spinlocks keep interrupts off. With more
+CPUs, NMIs are counted wherever they land and reported by the boot CPU's
+interrupts only: one count, one reporter.
 
 **Exceptions the CPU must be told to raise.** `fpu_init()` sets
 `CR0.NE`, which the BIOS path inherits clear: an x87 error would otherwise

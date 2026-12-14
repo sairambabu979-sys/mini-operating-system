@@ -20,6 +20,7 @@
 
 #include <arch/cpu.h>
 #include <arch/cpuid.h>
+#include <arch/irqflags.h>
 #include <arch/lapic.h>
 #include <arch/msr.h>
 #include <arch/paging.h>
@@ -41,12 +42,17 @@
 #define ICR_SELF           (1u << 18)
 #define ICR_ASSERT         (1u << 14)
 #define ICR_SEND_PENDING   (1u << 12)
+#define ICR_STARTUP        (6u << 8)
+#define ICR_INIT           (5u << 8)
 #define IPI_SEND_SPINS     1000000
 #define TIMER_DIVIDE_BY_16 0x3u
 
-static volatile u32 *regs; /* xAPIC */
+static volatile u32 *regs; /* xAPIC: every CPU sees its own APIC at the same address */
 static bool x2apic;
 static bool active;
+static const struct acpi_madt_info *madt_info; /* for each CPU's NMI inputs */
+
+static u32 setup_this_cpu(void);
 
 static void lapic_write(u32 reg, u32 value)
 {
@@ -86,21 +92,37 @@ u32 lapic_boot_id(void)
 /*
  * An IPI to `dest`; in xAPIC mode, waits until the APIC has sent it. An
  * APIC sends within microseconds, so one still busy after a million
- * pauses is broken: a panic names it rather than the machine hanging.
+ * pauses is broken: false then.
  */
-static void send_ipi(u32 dest, u32 low)
+static bool send_ipi(u32 dest, u32 low)
 {
+    /* Interrupts off: an interrupt's IPI between the ICR's two halves would take ours. */
+    irqflags_t flags = arch_irq_save();
+    bool sent = true;
+
     if (x2apic) {
+        __asm__ volatile("mfence" ::: "memory");  /* wrmsr does not wait for earlier stores */
         wrmsr(X2APIC_ICR, (u64)dest << 32 | low); /* one write; no busy bit */
-        return;
+    } else {
+        lapic_write(LAPIC_ICR_HI, dest << 24);
+        lapic_write(LAPIC_ICR_LO, low);
+        for (int spins = 0; lapic_read(LAPIC_ICR_LO) & ICR_SEND_PENDING; spins++) {
+            if (spins == IPI_SEND_SPINS) {
+                sent = false;
+                break;
+            }
+            cpu_pause();
+        }
     }
-    lapic_write(LAPIC_ICR_HI, dest << 24);
-    lapic_write(LAPIC_ICR_LO, low);
-    for (int spins = 0; lapic_read(LAPIC_ICR_LO) & ICR_SEND_PENDING; spins++) {
-        if (spins == IPI_SEND_SPINS)
-            panic("lapic: IPI %#x to APIC %u still pending after %d spins", low, dest, spins);
-        cpu_pause();
-    }
+    arch_irq_restore(flags);
+    return sent;
+}
+
+/* A broken APIC is named in a panic rather than the machine hanging. */
+static void send_ipi_or_panic(u32 dest, u32 low)
+{
+    if (!send_ipi(dest, low))
+        panic("lapic: IPI %#x to APIC %u still pending after %d spins", low, dest, IPI_SEND_SPINS);
 }
 
 void lapic_eoi(void)
@@ -173,8 +195,46 @@ void lapic_init(const struct acpi_madt_info *madt)
         if (!regs)
             panic("cannot map the local APIC at %#llx", (unsigned long long)base);
     }
+    madt_info = madt;
     active = true;
 
+    u32 version = setup_this_cpu();
+    u32 max_lvt = (version >> 16) & 0xFF;
+
+    if (x2apic)
+        pr_info("id %u, version %#x, %u LVT entries, x2APIC mode (%s)\n", lapic_id(),
+                version & 0xFF, max_lvt + 1, why);
+    else
+        pr_info("id %u, version %#x, %u LVT entries, at %#llx\n", lapic_id(), version & 0xFF,
+                max_lvt + 1, (unsigned long long)base);
+}
+
+const char *lapic_init_ap(void)
+{
+    u64 msr = rdmsr(MSR_APIC_BASE);
+
+    if (x2apic && !(msr & APIC_BASE_X2APIC)) {
+        if (!(cpuid(1, 0).ecx & (1u << 21)))
+            return "lacks x2APIC mode, which the boot CPU uses";
+        wrmsr(MSR_APIC_BASE, msr | APIC_BASE_ENABLE); /* through xAPIC, as lapic_init() goes */
+        wrmsr(MSR_APIC_BASE, msr | APIC_BASE_ENABLE | APIC_BASE_X2APIC);
+    } else if (!x2apic && (msr & APIC_BASE_X2APIC)) {
+        return "has its APIC in x2APIC mode, and the boot CPU does not";
+    } else {
+        wrmsr(MSR_APIC_BASE, msr | APIC_BASE_ENABLE);
+    }
+    (void)setup_this_cpu();
+    return NULL;
+}
+
+/*
+ * This CPU's APIC registers, once it is enabled in the right mode: every
+ * LVT entry masked, stale in-service bits cleared, then the spurious,
+ * error and NMI vectors and the timer's divider. Returns its version
+ * register.
+ */
+static u32 setup_this_cpu(void)
+{
     u32 version = lapic_read(LAPIC_VERSION);
     u32 max_lvt = (version >> 16) & 0xFF;
 
@@ -207,17 +267,11 @@ void lapic_init(const struct acpi_madt_info *madt)
     }
 
     lapic_write(LAPIC_SVR, LAPIC_SVR_ENABLE | VEC_APIC_SPURIOUS);
-    program_nmi_lints(madt);
+    program_nmi_lints(madt_info);
     lapic_write(LAPIC_TIMER_DIVIDE, TIMER_DIVIDE_BY_16);
     (void)lapic_read_esr(); /* discard errors from before the reset */
     lapic_write(LAPIC_LVT_ERROR, VEC_APIC_ERROR);
-
-    if (x2apic)
-        pr_info("id %u, version %#x, %u LVT entries, x2APIC mode (%s)\n", lapic_id(),
-                version & 0xFF, max_lvt + 1, why);
-    else
-        pr_info("id %u, version %#x, %u LVT entries, at %#llx\n", lapic_id(), version & 0xFF,
-                max_lvt + 1, (unsigned long long)base);
+    return version;
 }
 
 void lapic_timer_start_oneshot(u32 count)
@@ -246,10 +300,30 @@ void lapic_timer_set_masked(bool masked)
 
 void lapic_send_self_nmi(void)
 {
-    send_ipi(lapic_id(), ICR_ASSERT | LAPIC_LVT_NMI);
+    send_ipi_or_panic(lapic_id(), ICR_ASSERT | LAPIC_LVT_NMI);
 }
 
 void lapic_send_self_ipi(u8 vector)
 {
-    send_ipi(0, ICR_SELF | ICR_ASSERT | vector);
+    send_ipi_or_panic(0, ICR_SELF | ICR_ASSERT | vector);
+}
+
+void lapic_send_init(u32 apic_id)
+{
+    send_ipi_or_panic(apic_id, ICR_ASSERT | ICR_INIT);
+}
+
+void lapic_send_startup(u32 apic_id, u8 page)
+{
+    send_ipi_or_panic(apic_id, ICR_ASSERT | ICR_STARTUP | page);
+}
+
+void lapic_send_ipi(u32 apic_id, u8 vector)
+{
+    send_ipi_or_panic(apic_id, ICR_ASSERT | vector);
+}
+
+bool lapic_send_nmi(u32 apic_id)
+{
+    return send_ipi(apic_id, ICR_ASSERT | LAPIC_LVT_NMI);
 }

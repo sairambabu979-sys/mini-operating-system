@@ -10,6 +10,7 @@
 #include <arch/percpu.h>
 #include <arch/segments.h>
 #include <arch/setjmp.h>
+#include <arch/smp.h>
 #include <arch/trap.h>
 #include <boot/boot_info.h>
 #include <sched/sched.h>
@@ -65,6 +66,13 @@ void asm_offsets(void)
     /* Per-CPU area (arch/percpu.h) */
     OFFSET(PERCPU_KERNEL_RSP, percpu, kernel_rsp);
     OFFSET(PERCPU_USER_RSP, percpu, user_rsp);
+
+    /* The data block of the other CPUs' startup code (arch/smp.h) */
+    OFFSET(AP_DATA_CR3, ap_start_data, cr3);
+    OFFSET(AP_DATA_STACK, ap_start_data, stack);
+    OFFSET(AP_DATA_ENTRY, ap_start_data, entry);
+    OFFSET(AP_DATA_CPU, ap_start_data, cpu);
+    DEFINE(AP_DATA_SIZE, sizeof(struct ap_start_data));
 
     /* Non-local jumps (arch/setjmp.h) */
     OFFSET(KJMP_RBX, kjmp_buf, rbx);

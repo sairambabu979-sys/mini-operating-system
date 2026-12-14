@@ -44,4 +44,11 @@ struct cpu_features {
 void cpu_detect_features(void);
 const struct cpu_features *cpu_features(void);
 
+/*
+ * On a CPU started after the boot CPU: what it lacks that the boot CPU's
+ * control registers use ("lacks SMEP"), or NULL. NX is not checked here:
+ * the startup code cannot run without it.
+ */
+const char *cpu_missing_feature(void);
+
 #endif /* MINIOS_ARCH_CPUID_H */

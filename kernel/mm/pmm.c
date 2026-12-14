@@ -26,11 +26,16 @@ struct phys_range {
     u64 start, end;
 };
 
+/* Where pmm_low_area() looks: past the real-mode IVT, short of the EBDA however the map lists it. */
+#define LOW_AREA_START 0x1000ull
+#define LOW_AREA_END   0x9F000ull
+
 static struct buddy buddy;
 static struct spinlock pmm_lock = SPINLOCK_INIT("pmm");
 static const struct mem_region *regions;
 static usize nregions;
 static u64 metadata_bytes;
+static struct phys_range initrd_range; /* pmm_low_area() keeps clear of it too */
 
 static u64 pfn_of(u64 phys)
 {
@@ -128,6 +133,7 @@ void pmm_init(const struct mem_region *map, usize nmap, const struct boot_info *
     if (bi->initrd_size) /* validate_boot_info: no overflow, inside the direct map */
         reserved[2] = (struct phys_range){ALIGN_DOWN(bi->initrd_phys, PAGE_SIZE),
                                           ALIGN_UP(bi->initrd_phys + bi->initrd_size, PAGE_SIZE)};
+    initrd_range = reserved[2];
     usize nreserved = sort_ranges(reserved, 3);
     u64 meta = find_free_area(metadata_bytes, kernel_end, HHDM_SIZE, reserved, nreserved);
 
@@ -155,6 +161,11 @@ void pmm_init(const struct mem_region *map, usize nmap, const struct boot_info *
     if (buddy_verify(&buddy, &why) != 0)
         panic("pmm: allocator inconsistent after init: %s", why);
 #endif
+}
+
+u64 pmm_low_area(u64 bytes)
+{
+    return find_free_area(bytes, LOW_AREA_START, LOW_AREA_END, &initrd_range, 1);
 }
 
 static long test_fail_after = -1; /* pmm_test_fail_after(): successes left, or -1 */

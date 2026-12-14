@@ -33,7 +33,7 @@ static u64 encode_desc(u32 base, u32 limit, u32 access, u32 flags)
 
 static u64 gdt[CPU_MAX][GDT_ENTRIES] __aligned(16);
 static struct tss tss[CPU_MAX] __aligned(16);
-static u8 ist_stacks[IST_COUNT][IST_STACK_SIZE] __aligned(16);
+static u8 boot_ist_stacks[IST_COUNT][IST_STACK_SIZE] __aligned(16);
 
 struct descriptor_ptr {
     u16 limit;
@@ -62,7 +62,7 @@ static void load_segments(u16 code, u16 data)
                      : "rax", "memory");
 }
 
-void gdt_init(void)
+void gdt_init(const uptr *ist)
 {
     const u32 code = DESC_PRESENT | DESC_CODE_DATA | DESC_EXEC | DESC_RW;
     const u32 data = DESC_PRESENT | DESC_CODE_DATA | DESC_RW;
@@ -78,7 +78,7 @@ void gdt_init(void)
 
     memset(t, 0, sizeof(*t));
     for (int i = 0; i < IST_COUNT; i++)
-        t->ist[i] = (u64)(uptr)&ist_stacks[i][IST_STACK_SIZE];
+        t->ist[i] = ist ? ist[i] : (u64)(uptr)&boot_ist_stacks[i][IST_STACK_SIZE];
     t->iomap_base = sizeof(*t);
 
     /* A 64-bit TSS descriptor spans two GDT slots; the second holds base[63:32]. */
@@ -103,5 +103,5 @@ uptr ist_stack_top(enum ist_slot slot)
 {
     if (slot < 1 || slot > IST_COUNT)
         return 0;
-    return (uptr)&ist_stacks[slot - 1][IST_STACK_SIZE];
+    return tss[this_cpu_id()].ist[slot - 1];
 }

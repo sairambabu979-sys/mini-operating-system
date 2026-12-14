@@ -72,3 +72,21 @@ const struct cpu_features *cpu_features(void)
 {
     return &features;
 }
+
+const char *cpu_missing_feature(void)
+{
+    struct cpuid_regs r1 = cpuid(1, 0);
+    u32 leaf7_ebx = cpuid(0, 0).eax >= 7 ? cpuid(7, 0).ebx : 0;
+
+    if (features.pge && !(r1.edx & (1u << 13)))
+        return "lacks global pages";
+    if (features.pat && !(r1.edx & (1u << 16)))
+        return "lacks the PAT";
+    if (features.mce && !(r1.edx & (1u << 7)))
+        return "lacks machine checks";
+    if (features.smep && !(leaf7_ebx & (1u << 7)))
+        return "lacks SMEP";
+    if (features.smap && !(leaf7_ebx & (1u << 20)))
+        return "lacks SMAP";
+    return NULL;
+}

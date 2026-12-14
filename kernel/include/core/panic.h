@@ -17,6 +17,9 @@ __noreturn void panic_trap(const struct trap_frame *f, const char *reason);
 /* True once a panic has started printing (locks are bypassed from then on). */
 bool panic_in_progress(void);
 
+/* For the NMI handler: true while another CPU prints a panic, which this one must not disturb. */
+bool panic_on_other_cpu(void);
+
 /* After this, panic() ends the QEMU run with a failure code (test mode). */
 void panic_set_exit_on_panic(bool exit_qemu);
 

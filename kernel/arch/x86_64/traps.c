@@ -5,7 +5,7 @@
  * Policy (docs/PLAN.md §5.3):
  *   - kernel-mode fault at an exception-table address: resume at the fixup
  *   - #BP: report and continue (a breakpoint is not an error)
- *   - NMI: report and continue
+ *   - NMI: report and continue; stop for good during another CPU's panic
  *   - anything else in kernel mode: panic with a full decode
  *   - user mode: kill the process (process_kill_on_fault); #MC panics
  */
@@ -15,7 +15,9 @@
 #include <arch/cpuid.h>
 #include <arch/extable.h>
 #include <arch/io.h>
+#include <arch/percpu.h>
 #include <arch/setjmp.h>
+#include <arch/smp.h>
 #include <arch/trap.h>
 #include <core/irq.h>
 #include <core/klog.h>
@@ -123,6 +125,8 @@ static void handle_exception(struct trap_frame *f)
         pr_info("breakpoint at %#llx\n", (unsigned long long)(f->rip - 1));
         return;
     case VEC_NMI:
+        if (panic_on_other_cpu())
+            smp_park(); /* that CPU's NMI: its panic must be the only output */
         /*
          * NMIs ignore IF: the interrupted code may hold any lock, the
          * console's included, so printing here would deadlock (or, with
@@ -130,7 +134,7 @@ static void handle_exception(struct trap_frame *f)
          * interrupt, which cannot arrive while a lock is held, reports it.
          */
         nmi_last_rip = f->rip;
-        nmi_count++;
+        __atomic_fetch_add(&nmi_count, 1, __ATOMIC_RELAXED);
         return;
     default:
         break;
@@ -170,6 +174,8 @@ void trap_dispatch(struct trap_frame *f)
 
 void trap_report_nmis(void)
 {
+    if (this_cpu_id() != 0)
+        return; /* the boot CPU reports every CPU's: one count, one reporter */
     u64 n = nmi_count;
 
     if (n != nmi_reported) {
