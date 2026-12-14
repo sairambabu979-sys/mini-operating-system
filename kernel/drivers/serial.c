@@ -5,6 +5,7 @@
  */
 #include <arch/io.h>
 #include <arch/irqflags.h>
+#include <core/spinlock.h>
 #include <drivers/serial.h>
 
 #define COM1 0x3F8
@@ -39,10 +40,18 @@ static bool serial_present;
 static struct serial_rx_stats rx_stats;
 
 /*
+ * Held for every use of the UART's registers and of the state here:
+ * transmit polling (the console, on any CPU) and receive (IRQ 4) both read
+ * the line status, and reading it clears its error bits. Only output
+ * during a panic goes without it (serial_putc_unlocked()).
+ */
+static struct spinlock lock = SPINLOCK_INIT("serial");
+
+/*
  * Reading the line status clears its receive-error bits, which describe
  * the byte at the head of the receive FIFO. Transmit polling reads it
  * too, so it keeps what it saw here for the drain to apply to that byte.
- * Both sides run with interrupts off, on the one CPU.
+ * Both sides hold the lock.
  */
 static u8 lsr_rx_seen;
 
@@ -58,6 +67,7 @@ static u8 read_lsr(void)
 bool serial_init(void)
 {
     bool ok = false;
+    irqflags_t flags = spin_lock_irqsave(&lock);
 
     serial_present = false;
     outb(COM1 + UART_IER, 0x00);
@@ -88,6 +98,7 @@ bool serial_init(void)
     outb(COM1 + UART_MCR, MCR_OUT2 | MCR_DTR_RTS);
     lsr_rx_seen = 0; /* no receive errors carried over from before a (re)init */
     serial_present = ok;
+    spin_unlock_irqrestore(&lock, flags);
     return ok;
 }
 
@@ -105,13 +116,27 @@ static void serial_putc_raw(char c)
     outb(COM1 + UART_DATA, (u8)c);
 }
 
+static void put(char c)
+{
+    if (c == '\n')
+        serial_putc_raw('\r');
+    serial_putc_raw(c);
+}
+
 void serial_putc(char c)
 {
     if (!serial_present)
         return;
-    if (c == '\n')
-        serial_putc_raw('\r');
-    serial_putc_raw(c);
+    irqflags_t flags = spin_lock_irqsave(&lock);
+
+    put(c);
+    spin_unlock_irqrestore(&lock, flags);
+}
+
+void serial_putc_unlocked(char c)
+{
+    if (serial_present)
+        put(c);
 }
 
 void serial_write(const char *s, usize len)
@@ -127,23 +152,33 @@ bool serial_is_present(void)
 
 void serial_rx_enable(void)
 {
+    irqflags_t flags = spin_lock_irqsave(&lock);
+
     outb(COM1 + UART_IER, IER_RDA);
+    spin_unlock_irqrestore(&lock, flags);
 }
 
 void serial_rx_disable(void)
 {
+    irqflags_t flags = spin_lock_irqsave(&lock);
+
     outb(COM1 + UART_IER, 0x00);
+    spin_unlock_irqrestore(&lock, flags);
 }
 
 void serial_rx_kick(void)
 {
+    irqflags_t flags = spin_lock_irqsave(&lock);
+
     outb(COM1 + UART_IER, 0x00);
     outb(COM1 + UART_IER, IER_RDA);
+    spin_unlock_irqrestore(&lock, flags);
 }
 
 usize serial_rx_drain(u8 *buf, usize cap, bool *more, bool *dead)
 {
     usize n = 0, taken = 0;
+    irqflags_t flags = spin_lock_irqsave(&lock);
 
     *more = false;
     *dead = false;
@@ -173,15 +208,16 @@ usize serial_rx_drain(u8 *buf, usize cap, bool *more, bool *dead)
         }
         buf[n++] = byte;
     }
+    spin_unlock_irqrestore(&lock, flags);
     return n;
 }
 
 void serial_rx_get_stats(struct serial_rx_stats *out)
 {
-    irqflags_t flags = arch_irq_save();
+    irqflags_t flags = spin_lock_irqsave(&lock);
 
     *out = rx_stats;
-    arch_irq_restore(flags);
+    spin_unlock_irqrestore(&lock, flags);
 }
 
 /* Spins until the transmitter has sent everything; false if it never does. */
@@ -195,15 +231,15 @@ static bool wait_tx_idle(void)
 
 void serial_test_framing_error_seen(void)
 {
-    irqflags_t flags = arch_irq_save();
+    irqflags_t flags = spin_lock_irqsave(&lock);
 
     lsr_rx_seen |= 0x08; /* framing error */
-    arch_irq_restore(flags);
+    spin_unlock_irqrestore(&lock, flags);
 }
 
 bool serial_test_loopback_inject(const u8 *bytes, usize n)
 {
-    irqflags_t flags = arch_irq_save();
+    irqflags_t flags = spin_lock_irqsave(&lock);
     bool ok = n <= 14 && wait_tx_idle(); /* what the console sent last must go out, not loop back */
 
     if (ok)
@@ -213,6 +249,6 @@ bool serial_test_loopback_inject(const u8 *bytes, usize n)
         ok = wait_tx_idle();
     }
     outb(COM1 + UART_MCR, MCR_OUT2 | MCR_DTR_RTS);
-    arch_irq_restore(flags);
+    spin_unlock_irqrestore(&lock, flags);
     return ok;
 }

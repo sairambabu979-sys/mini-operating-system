@@ -27,6 +27,8 @@ bool serial_init(void);
  * without a UART.
  */
 void serial_putc(char c);
+/* For a panic: the panicking context may hold the lock serial_putc() takes. */
+void serial_putc_unlocked(char c);
 void serial_write(const char *s, usize len);
 
 /* True if serial_init() found a UART. */

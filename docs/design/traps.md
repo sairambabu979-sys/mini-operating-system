@@ -183,10 +183,13 @@ path. This path has no tick without the PIT, so if `pit_present()` finds
 none the boot panics rather than hang.
 
 **Locks.** `spin_lock_irqsave` disables interrupts, disables preemption,
-and takes the lock with an atomic exchange. With one CPU, the only way to
-find a lock already held is to be its holder, so contention is reported
-as *recursive acquisition* (a deadlock) instead of spinning forever. The
-exchange keeps the code correct for SMP.
+and takes the lock with a compare-exchange that records the holder's CPU.
+A CPU that finds a lock it holds itself would wait for ever, so that is
+reported as *recursive acquisition* (a deadlock). A lock another CPU
+holds is waited for, with `pause`, and a wait of 2 s panics, naming the
+lock and its holder. With one CPU running, that holder is always the
+waiter itself. Preemption state is per CPU, read and changed through GS
+([smp.md](smp.md)).
 
 Locks and their nesting order (outer first):
 
@@ -199,13 +202,19 @@ Locks and their nesting order (outer first):
 | `sched` | task states, run queue, sleep list, wait queues, task tree ([scheduler.md](scheduler.md)) |
 | `ioapic` | the I/O APICs' index/data register pairs |
 | `input` | the console input queue, its stats and the scan code decoder; taken by the IRQ 1 and IRQ 4 handlers and by `read()`, which wake readers only after releasing it ([input.md](input.md)) |
+| `ktest` | a test's failure count and first failure, which threads may report at once |
 | `console` | whole printk messages and the log ring (bypassed once a panic starts) |
+| `serial` | the UART's registers and its receive state: transmit polling and IRQ 4 both read the line status (bypassed once a panic starts) |
+| `i8042` | a controller command and its reply; taken by the IRQ 1 handler's reads |
+| `pit` | channel 0's two-byte transfers |
 
-Apart from printing, only two nestings occur: `kmalloc` takes `pmm` when
-a slab grows or shrinks, and a page-table lock takes `pmm` for a new
-table. `vmalloc` takes nothing while held (it maps pages after dropping
-its lock), and neither do `sched`, `ioapic` and `input`. `console` is innermost: a
-message may be printed with any other lock held. Nothing calls `kmalloc`
+Apart from printing, only three nestings occur: `kmalloc` takes `pmm`
+when a slab grows or shrinks, a page-table lock takes `pmm` for a new
+table, and `input` takes `i8042` to read scan codes. `vmalloc` takes
+nothing while held (it maps pages after dropping its lock), and neither
+do `sched` and `ioapic`. `console` comes after every lock but `serial`: a
+message may be printed with any other lock held, and printing takes
+`serial` for each character. Nothing calls `kmalloc`
 or `vmalloc` while holding a page-table or `pmm` lock.
 
 Every misuse check that panics while holding a lock releases it first,

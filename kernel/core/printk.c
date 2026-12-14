@@ -54,7 +54,10 @@ static bool live;          /* interrupts run: defer drawing when they are off */
 static void emit(char c)
 {
     log_ring[log_bytes++ % LOG_SIZE] = c;
-    serial_putc(c);
+    if (panic_in_progress())
+        serial_putc_unlocked(c); /* the panicking context may hold the serial lock */
+    else
+        serial_putc(c);
 }
 
 static void console_putc(char c, void *ctx)

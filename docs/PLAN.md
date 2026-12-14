@@ -461,7 +461,7 @@ M6 carry most of the schedule risk.
 ### Stretch goals (post-v1.0, in priority order)
 1. LAPIC timer (PIT-calibrated) + IOAPIC via ACPI MADT (done, HPET-calibrated; see §11)
 2. Priority scheduling / MLFQ, with latency benchmarks against RR (done; see §11)
-3. SMP bring-up (INIT-SIPI-SIPI, per-CPU run queues, real spinlocks)
+3. SMP bring-up (INIT-SIPI-SIPI, per-CPU run queues, real spinlocks) (proposed design: [design/smp.md](design/smp.md))
 4. Copy-on-write `fork()`
 5. initrd + a minimal VFS, so programs no longer need embedding (done, read-only; see §11)
 6. UEFI loader producing the same `boot_info` (done; see §11)

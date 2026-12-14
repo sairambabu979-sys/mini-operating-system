@@ -508,8 +508,8 @@ test: host-test check-binary qemu-test gdb-test
 gdb-test: $(DISK_IMG) $(KERNEL_ELF)
 	$(Q)$(PYTHON) tests/gdb/test_gdb_helpers.py --image $(DISK_IMG) --kernel $(KERNEL_ELF)
 
-# Drivers whose port I/O the host tests model: tests/host/platform/arch/ comes first.
-$(BUILD)/host/kernel/drivers/serial.o: HOST_CFLAGS += -Itests/host/platform
+# Drivers whose port I/O the host tests model, and their spinlocks: tests/host/platform/ comes first.
+$(BUILD)/host/kernel/drivers/serial.o: HOST_CFLAGS := -Itests/host/platform $(HOST_CFLAGS)
 # The 8042 driver's TSC is the model's too (platform/core/time.h), so the platform comes first.
 $(BUILD)/host/kernel/drivers/i8042.o: HOST_CFLAGS := -Itests/host/platform $(HOST_CFLAGS)
 

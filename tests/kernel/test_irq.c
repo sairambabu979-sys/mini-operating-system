@@ -4,6 +4,8 @@
  */
 #include <arch/irqflags.h>
 #include <arch/lapic.h>
+#include <arch/msr.h>
+#include <arch/percpu.h>
 #include <arch/setjmp.h>
 #include <core/irq.h>
 #include <core/ktest.h>
@@ -12,6 +14,8 @@
 #include <core/spinlock.h>
 #include <core/time.h>
 #include <drivers/pit.h>
+#include <lib/printf.h>
+#include <lib/string.h>
 
 /* Waits (spinning, with a TSC deadline) until `n` more ticks have passed, or gives up. */
 static bool wait_ticks(u64 n)
@@ -123,16 +127,16 @@ KTEST(masked_tick_delivers_nothing)
 KTEST(spinlock_restores_interrupt_state)
 {
     struct spinlock lock = SPINLOCK_INIT("test");
-    u32 preempt = preempt_count;
+    u32 preempt = preempt_count();
 
     irqflags_t f = spin_lock_irqsave(&lock);
 
     KEXPECT(!arch_irqs_enabled());
-    KEXPECT_EQ(preempt_count, preempt + 1);
+    KEXPECT_EQ(preempt_count(), preempt + 1);
     KEXPECT(spin_is_locked(&lock));
     spin_unlock_irqrestore(&lock, f);
     KEXPECT(arch_irqs_enabled());
-    KEXPECT_EQ(preempt_count, preempt);
+    KEXPECT_EQ(preempt_count(), preempt);
 
     /* Nested, starting with interrupts off: they must stay off. */
     struct spinlock inner = SPINLOCK_INIT("inner");
@@ -149,7 +153,7 @@ KTEST(spinlock_recursion_is_detected)
     struct spinlock lock = SPINLOCK_INIT("recursive");
     struct kjmp_buf jb;
     struct panic_expectation e;
-    u32 preempt = preempt_count;
+    u32 preempt = preempt_count();
     irqflags_t outer = arch_irq_save();
     irqflags_t f = spin_lock_irqsave(&lock);
 
@@ -161,8 +165,57 @@ KTEST(spinlock_recursion_is_detected)
     }
     panic_expect_clear();
     KEXPECT(e.hit);
+    KEXPECT_EQ(preempt_count(), preempt + 2); /* both acquisitions counted */
     /* Undo the half-taken second acquisition, then release normally. */
-    preempt_count = preempt + 1;
+    preempt_enable_no_resched();
     spin_unlock_irqrestore(&lock, f);
     arch_irq_restore(outer);
+}
+
+/*
+ * A lock another CPU holds is waited for, not taken for recursion, and a
+ * wait that outlasts the timeout panics, naming the lock and its holder.
+ * No other CPU runs yet, so the holder is made up: the CPU after this one.
+ */
+KTEST(a_spinlock_held_by_another_cpu_times_out_naming_it)
+{
+    struct spinlock lock = SPINLOCK_INIT("held elsewhere");
+    struct kjmp_buf jb;
+    struct panic_expectation e;
+    char want[96];
+    u32 preempt = preempt_count();
+    irqflags_t outer = arch_irq_save();
+
+    lock.locked = this_cpu_id() + 2;
+    spinlock_test_set_timeout_ms(20);
+    panic_expect(&e, &jb);
+    if (ksetjmp(&jb) == 0) {
+        irqflags_t f = spin_lock_irqsave(&lock); /* waits 20 ms, then panics */
+
+        (void)f;
+    }
+    panic_expect_clear();
+    spinlock_test_set_timeout_ms(SPINLOCK_TIMEOUT_MS);
+    preempt_enable_no_resched(); /* the half-taken acquisition's */
+    arch_irq_restore(outer);
+    KEXPECT(e.hit);
+    KEXPECT_EQ(preempt_count(), preempt);
+    k_snprintf(want, sizeof(want), "spinlock 'held elsewhere': CPU %u still holds it after 20 ms",
+               this_cpu_id() + 1);
+    KEXPECT(strcmp(e.message, want) == 0);
+}
+
+/* The boot CPU reaches its own entry of cpus[] through GS, and the accessors change that entry. */
+KTEST(the_boot_cpu_reaches_its_per_cpu_entry_through_gs)
+{
+    KEXPECT_EQ(this_cpu_id(), 0);
+    KEXPECT_EQ(rdmsr(MSR_GS_BASE), (u64)(uptr)&cpus[0]);
+
+    u32 before = cpus[0].preempt_count;
+
+    preempt_disable();
+    KEXPECT_EQ(cpus[0].preempt_count, before + 1);
+    KEXPECT_EQ(preempt_count(), before + 1);
+    preempt_enable();
+    KEXPECT_EQ(cpus[0].preempt_count, before);
 }

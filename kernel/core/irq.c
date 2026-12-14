@@ -12,6 +12,7 @@
 #include <acpi/acpi.h>
 #include <arch/cpuid.h>
 #include <arch/lapic.h>
+#include <arch/percpu.h>
 #include <core/boot.h>
 #include <core/irq.h>
 #include <core/klog.h>
@@ -39,7 +40,6 @@ static struct irq_slot slots[IRQ_LINES];
 static struct irq_slot local_slots[LOCAL_VECTORS];
 static u64 spurious;
 static u64 apic_errors;
-static u32 irq_depth;
 static const struct irq_chip *chip;
 static const struct acpi_madt_info *madt;
 
@@ -213,7 +213,10 @@ void irq_unregister_local(u8 vector)
 
 bool in_irq(void)
 {
-    return irq_depth > 0;
+    u32 depth;
+
+    percpu_read_u32(irq_depth, depth);
+    return depth > 0;
 }
 
 /* Weak default: replaced by the scheduler's preemption point. */
@@ -224,12 +227,12 @@ __attribute__((weak)) void irq_exit_hook(void)
 static void run_handler(struct irq_slot *s, struct trap_frame *frame, const char *what, u64 id)
 {
     s->count++;
-    irq_depth++;
+    percpu_inc(irq_depth);
     if (s->handler)
         s->handler(frame, s->ctx);
     else
         pr_warn("unhandled %s %llu\n", what, (unsigned long long)id);
-    irq_depth--;
+    percpu_dec(irq_depth);
 }
 
 static void dispatch_local(struct trap_frame *frame)

@@ -4,6 +4,7 @@
  */
 #include <arch/io.h>
 #include <arch/irqflags.h>
+#include <core/spinlock.h>
 #include <drivers/pit.h>
 
 #define PIT_CH0_DATA 0x40
@@ -20,15 +21,17 @@
 #define PORT_B_OUT2    0x20
 
 static u16 divisor;
+/* Channel 0's two-byte transfers: no other CPU or handler may come between the bytes. */
+static struct spinlock lock = SPINLOCK_INIT("pit");
 
 static void load_ch0(u8 cmd, u16 count)
 {
-    irqflags_t flags = arch_irq_save(); /* the two data bytes must not be split */
+    irqflags_t flags = spin_lock_irqsave(&lock);
 
     outb(PIT_CMD, cmd);
     outb(PIT_CH0_DATA, count & 0xFF);
     outb(PIT_CH0_DATA, count >> 8);
-    arch_irq_restore(flags);
+    spin_unlock_irqrestore(&lock, flags);
 }
 
 void pit_start_periodic(u16 d)
@@ -49,13 +52,13 @@ u16 pit_divisor(void)
 
 u16 pit_read_counter(void)
 {
-    irqflags_t flags = arch_irq_save(); /* lo/hi reads must not be split */
+    irqflags_t flags = spin_lock_irqsave(&lock);
 
     outb(PIT_CMD, CMD_LATCH_CH0);
     u8 lo = inb(PIT_CH0_DATA);
     u8 hi = inb(PIT_CH0_DATA);
 
-    arch_irq_restore(flags);
+    spin_unlock_irqrestore(&lock, flags);
     return (u16)(hi << 8 | lo);
 }
 
