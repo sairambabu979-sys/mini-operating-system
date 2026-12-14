@@ -83,7 +83,7 @@ when it ends. The suite takes a few seconds; under QEMU it takes about three. At
 end:
 
 ```
-# ktest: minios 1.7.0 (debug build), UEFI, Intel(R) Core(TM) i5-8250U CPU @ 1.60GHz
+# ktest: minios 1.8.0 (debug build), UEFI, Intel(R) Core(TM) i5-8250U CPU @ 1.60GHz
 # ktest: PASS: 164 passed, 8 skipped, 0 failed, of 172
 # ktest: done, halted (no QEMU exit device); power off to restart
 ```

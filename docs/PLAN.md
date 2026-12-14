@@ -4,8 +4,8 @@
 > **v1.2.0** = the keyboard, COM1 input and the shell · **v1.3.0** = arguments for programs ·
 > **v1.4.0** = the initrd, with files programs can read · **v1.4.1** = hardening, and macOS
 > builds · **v1.5.0** = pipes · **v1.6.0** = files you can write, in `/tmp` · **v1.7.0** = the
-> suite under KVM, and a kit for real PCs; §11 records the main additions and fixes, several of
-> which fix v1.0.0 code ·
+> suite under KVM, and a kit for real PCs · **v1.8.0** = a multi-level feedback queue scheduler;
+> §11 records the main additions and fixes, several of which fix v1.0.0 code ·
 > Target: x86_64, single core, QEMU first (TCG and KVM), never yet booted on real hardware
 >
 > This is the plan as written before any code, kept as the record of what was
@@ -586,7 +586,7 @@ or something the implementation taught us.
 |------|-------|
 | KVM, and a kit for real PCs | CI's `kvm` job runs the whole suite again under KVM, `-cpu host`, on GitHub's runners (AMD EPYC 7763 and 9V74, and Intel Xeon 6975P-C, so far), in debug and release; the runner refuses a host without `/dev/kvm`, and the guest must see KVM's CPUID signature. KVM exposed two failures, both in the tests: A20 cannot be turned off under KVM, and a gdb software breakpoint cannot be set before the kernel's page tables exist. The ktest image now works on a real PC: QEMU's exit device is used only if it answers; without it the kernel leaves a summary on screen (version, loader, CPU, counts, first failure) and halts; tests that type through 8042 command `0xD2` or the UART's loopback skip, with the reason, where those do not work. `make usb-image` builds one image a PC boots from a USB stick by BIOS or UEFI. The runner boots QEMU without the exit device, COM1 or the 8042 and reads the VGA text screen through QMP. See [hardware.md](hardware.md) and [design/boot.md](design/boot.md). |
 
-**Built after v1.7.0** (unreleased)
+**Built after v1.7.0** (released as v1.8.0)
 
 | Item | Notes |
 |------|-------|

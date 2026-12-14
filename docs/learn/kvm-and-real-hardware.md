@@ -42,8 +42,8 @@ set, so a real PC's chipset is never poked. Without the device the kernel prints
 summary and halts:
 
 ```
-# ktest: minios 1.7.0 (debug build), BIOS, QEMU TCG CPU version 2.5+
-# ktest: PASS: 167 passed, 1 skipped, 0 failed, of 168
+# ktest: minios 1.8.0 (debug build), BIOS, QEMU TCG CPU version 2.5+
+# ktest: PASS: 171 passed, 1 skipped, 0 failed, of 172
 # ktest: done, halted (no QEMU exit device); power off to restart
 ```
 
