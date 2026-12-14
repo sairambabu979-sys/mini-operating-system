@@ -526,8 +526,9 @@ host-test: $(HOST_TEST_BIN) $(INITRD)
 QEMU_CPU := $(if $(filter kvm,$(QEMU_ACCEL)),host,max)
 # What the guest sees at CPUID 0x40000000: the first run proves which accelerator ran it.
 QEMU_SIGNATURE := $(if $(filter kvm,$(QEMU_ACCEL)),KVMKVMKVM,TCGTCGTCGTCG)
-# The brand string the guest must report: the host's under KVM, QEMU's own under TCG.
-QEMU_BRAND := $(if $(filter kvm,$(QEMU_ACCEL)),(AMD|Intel).+,QEMU TCG CPU version 2\.5\+)
+# The brand string the guest must report: the host's under KVM ("INTEL(R) XEON(R) ..." on
+# some runners), QEMU's own under TCG.
+QEMU_BRAND := $(if $(filter kvm,$(QEMU_ACCEL)),(AMD|Intel|INTEL).+,QEMU TCG CPU version 2\.5\+)
 # KVM has no A20 gate: the A20 test builds must find A20 stuck on, and say so.
 A20_OFF_THEN_ON := A20 test: off, then on by $$m
 A20_STUCK_ON    := A20 test: A20 cannot be turned off here; $$m not tested
