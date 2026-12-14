@@ -45,7 +45,7 @@ static size_t pax_record(char *out, const char *kv)
 
     while (len != body + (size_t)snprintf(NULL, 0, "%zu", len))
         len = body + (size_t)snprintf(NULL, 0, "%zu", len);
-    return (size_t)sprintf(out, "%zu %s\n", len, kv);
+    return (size_t)snprintf(out, len + 1, "%zu %s\n", len, kv); /* macOS deprecates sprintf */
 }
 
 TEST(tar_reads_files_and_directories_in_order)

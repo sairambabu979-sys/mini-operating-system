@@ -566,7 +566,7 @@ or something the implementation taught us.
 | Item | Notes |
 |------|-------|
 | Hardening ported from a separate branch | A local branch (`local-wip`) had grown its own fixes, started from a commit four PRs old. They were ported one area at a time, each with tests and a review, and its duplicate file-system work dropped: a bounded COM1 self-test and receive budget, a bounded xAPIC IPI wait, `vmm_map()` that maps nothing on failure, and failed `vmalloc()`/`iomap()` ranges given back. Its bound on COM1 *output* was dropped too: measured under QEMU, every bound either lost output when the host paused or took minutes on real hardware. The review of the memory port found that a failed range returned to the reuse ring would have shortened the quarantine on freed kernel stacks; a test now catches it. |
-| macOS (Apple Silicon) | Host tests build on arm64 (plain loops for `string.c` there, tested on x86 too), Homebrew QEMU's UEFI firmware is found by one strict lookup that `make run-uefi` shares, and the README covers a Homebrew build. Not yet run on a Mac. |
+| macOS (Apple Silicon) | Host tests build on arm64 (plain loops for `string.c` there, tested on x86 too), Homebrew QEMU's UEFI firmware is found by one strict lookup that `make run-uefi` shares, and the README covers a Homebrew build. First run on one, an Apple Silicon Mac with QEMU 11.1, during the v1.7.0 work: the build and the QEMU suites passed, but the host tests did not build, because macOS's SDK marks `sprintf` deprecated (an error under `-Werror`). `test_tar.c` now uses `snprintf`, and they pass there. |
 
 **Built after v1.4.1** (released as v1.5.0)
 
