@@ -38,17 +38,28 @@ u32 smp_apic_id(u32 cpu);
 
 /*
  * Runs fn(arg) on `cpu`, from an IPI's handler there, and returns once it
- * has. fn runs with interrupts off, on this CPU too. Panics if the CPU has
- * not run it within a second.
- *
- * Until TLB shootdowns exist (part 3), nothing fn touches may ever be
- * unmapped, which rules out task stacks: the other CPU's TLB would keep
- * the old translation.
+ * has. fn runs with interrupts off, on this CPU too. One caller at a time:
+ * a caller waits with interrupts on, for its turn and for its call, so
+ * that this CPU still answers other CPUs meanwhile. Call with interrupts
+ * on. Panics if the CPU has not run it within a second.
  */
 void smp_call(u32 cpu, void (*fn)(void *), void *arg);
 
 /* The same on every online CPU at once, this one included; returns once all have run it. */
 void smp_call_all(void (*fn)(void *), void *arg);
+
+/*
+ * After this CPU has unmapped kernel pages [start, start + pages * 4 KiB)
+ * and flushed them from its own TLB: has every other online CPU flush them
+ * too, and returns once all have. Kernel mappings are global, so they
+ * survive a CR3 load on every CPU that used them; only after this may the
+ * frames or the range be reused. Two rules keep it from deadlocking: hold
+ * no spinlock, since a CPU spinning for it with interrupts off could never
+ * flush; and the wait itself flushes what other CPUs ask of this one, so
+ * two CPUs shooting down at once, interrupts off, both finish. Panics if
+ * a CPU has not flushed within a second.
+ */
+void tlb_shootdown(uptr start, usize pages);
 
 /*
  * For panic(): NMIs every other online CPU, then waits up to 100 ms for

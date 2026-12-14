@@ -112,11 +112,11 @@ def main() -> int:
         # failure must agree with TAP (else the runner says "summary"), and show on screen.
         expect_failure(args.planted_image, args.log_dir,
                        ["kernel reported failure", f"failed tests: {planted}"],
-                       ["--skips", "4"], forbidden=summary_problems),
+                       ["--skips", "5"], forbidden=summary_problems),
         expect_failure(args.planted_image, args.log_dir, [f"failed tests: {planted}"],
-                       ["--skips", "4", "--log-suffix", "noexit", "--without", "exit-device",
+                       ["--skips", "5", "--log-suffix", "noexit", "--without", "exit-device",
                         "--screen-expect",
-                        "^# ktest: FAIL: [0-9]+ passed, 4 skipped, 2 failed, of [0-9]+$",
+                        "^# ktest: FAIL: [0-9]+ passed, 5 skipped, 2 failed, of [0-9]+$",
                         "--screen-expect", f"^# ktest: first failure: {first}: "
                         r"tests/kernel/test_boot\.c:[0-9]+: 1 \+ 1 == 3: 0x2 != 0x3$",
                         "--screen-expect", "^# ktest: done, halted"],

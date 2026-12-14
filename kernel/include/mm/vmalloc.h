@@ -28,6 +28,8 @@ __must_check void *vmalloc(usize size);
  * Frees a vmalloc() allocation. Panics on a pointer vmalloc did not return,
  * and on a second vfree() while the range is quarantined; after that the
  * range may have a new owner, whose area a stale vfree() would free.
+ * Call it holding no spinlock: it waits for the other CPUs to forget the
+ * area's translations (tlb_shootdown()).
  */
 void vfree(void *ptr);
 

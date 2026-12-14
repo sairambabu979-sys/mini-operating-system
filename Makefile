@@ -552,7 +552,7 @@ qemu-test: $(TEST_IMG) $(TEST_NOAPIC_IMG) $(TEST_NOHPET_IMG) $(TEST_QUIET_IMG) $
 	$(Q)$(PYTHON) tests/qemu/check_runner.py --hang-image $(HANG_IMG) \
 	  --triplefault-image $(TRIPLEFAULT_IMG) --clean-image $(DEMO_IMG) \
 	  --planted-image $(PLANTED_IMG) --panic-image $(BADINIT_IMG) --log-dir $(BUILD)/logs
-	$(Q)$(PYTHON) tests/qemu/run_tests.py --image $(TEST_IMG) --log-dir $(BUILD)/logs --skips 4 \
+	$(Q)$(PYTHON) tests/qemu/run_tests.py --image $(TEST_IMG) --log-dir $(BUILD)/logs --skips 5 \
 	  --expect '^cpu: .* hypervisor=$(QEMU_SIGNATURE)$$' --expect '^cpu: $(QEMU_BRAND)$$' \
 	  --expect 'calibrated against the HPET' --expect '^sched: MLFQ, 3 levels ' \
 	  --expect '^smp: 1 of 1 CPU\(s\) online$$' \
@@ -560,10 +560,10 @@ qemu-test: $(TEST_IMG) $(TEST_NOAPIC_IMG) $(TEST_NOHPET_IMG) $(TEST_QUIET_IMG) $
 	  --expect '^input: COM1 receive on IRQ 4$$' --expect '^# 1 [a-z0-9_]+$$' \
 	  --reject 'WARNING: (i8042|input): ' --reject 'done, halted'
 	@# Round robin: the suite again with every task on one level (the four MLFQ tests skip).
-	$(Q)$(PYTHON) tests/qemu/run_tests.py --image $(TEST_RR_IMG) --log-dir $(BUILD)/logs --skips 8 \
+	$(Q)$(PYTHON) tests/qemu/run_tests.py --image $(TEST_RR_IMG) --log-dir $(BUILD)/logs --skips 9 \
 	  --expect '^sched: round robin \(sched=rr\)'
 	@# More CPUs (docs/design/smp.md): each one the MADT lists starts, takes its own tick and
-	@# IPIs, and idles; the three SMP tests that skip on one CPU run here. cpus=2 caps them.
+	@# IPIs, and idles; the four SMP tests that skip on one CPU run here. cpus=2 caps them.
 	$(Q)$(PYTHON) tests/qemu/run_tests.py --image $(TEST_IMG) --log-dir $(BUILD)/logs --skips 1 \
 	  --log-suffix smp2 --expect '^smp: 2 of 2 CPU\(s\) online$$' -- -smp 2
 	$(Q)$(PYTHON) tests/qemu/run_tests.py --image $(TEST_IMG) --log-dir $(BUILD)/logs --skips 1 \
@@ -580,48 +580,48 @@ qemu-test: $(TEST_IMG) $(TEST_NOAPIC_IMG) $(TEST_NOHPET_IMG) $(TEST_QUIET_IMG) $
 	  --reject '(?s)KERNEL PANIC.*the boot CPU still prints' \
 	  --reject '(?s)KERNEL PANIC.*KERNEL PANIC' --reject 'recursive panic' -- -smp 2
 	$(Q)$(PYTHON) -c 'import sys; sys.stdout.buffer.write(bytes(range(240)))' > $(BUILD)/typeahead.bin
-	$(Q)$(PYTHON) tests/qemu/run_tests.py --image $(TEST_IMG) --log-dir $(BUILD)/logs --skips 4 \
+	$(Q)$(PYTHON) tests/qemu/run_tests.py --image $(TEST_IMG) --log-dir $(BUILD)/logs --skips 5 \
 	  --log-suffix typeahead --stdin-file $(BUILD)/typeahead.bin \
 	  --expect '^typeahead: [1-9][0-9]* bytes, in order$$'
-	$(Q)$(PYTHON) tests/qemu/run_tests.py --image $(TEST_IMG) --log-dir $(BUILD)/logs --skips 9 \
+	$(Q)$(PYTHON) tests/qemu/run_tests.py --image $(TEST_IMG) --log-dir $(BUILD)/logs --skips 10 \
 	  --log-suffix noi8042 --expect 'calibrated against the HPET' \
 	  --expect 'WARNING: i8042: no controller \(status 0xff\)' \
 	  --expect '^input: COM1 receive on IRQ 4$$' -- -machine pc,i8042=off
-	$(Q)$(PYTHON) tests/qemu/run_tests.py --image $(TEST_IMG) --log-dir $(BUILD)/logs --skips 4 \
+	$(Q)$(PYTHON) tests/qemu/run_tests.py --image $(TEST_IMG) --log-dir $(BUILD)/logs --skips 5 \
 	  --memory 4G --expect 'calibrated against the HPET'
 	@# As on a real PC: no isa-debug-exit, so the kernel halts with its summary on screen;
 	@# then with no COM1 and no 8042 either, every test that needs one must skip, not fail.
-	$(Q)$(PYTHON) tests/qemu/run_tests.py --image $(TEST_IMG) --log-dir $(BUILD)/logs --skips 4 \
+	$(Q)$(PYTHON) tests/qemu/run_tests.py --image $(TEST_IMG) --log-dir $(BUILD)/logs --skips 5 \
 	  --log-suffix noexit --without exit-device \
 	  --screen-expect '^# ktest: minios [0-9.]+ \($(CONFIG) build\), BIOS, .+$$' \
-	  --screen-expect '^# ktest: PASS: [0-9]+ passed, 4 skipped, 0 failed, of [0-9]+$$' \
+	  --screen-expect '^# ktest: PASS: [0-9]+ passed, 5 skipped, 0 failed, of [0-9]+$$' \
 	  --screen-expect '^# ktest: done, halted \(no QEMU exit device\); power off to restart$$'
 	@# Bare metal as the kernel sees it, with no hypervisor bit in CPUID: it must not touch the
 	@# exit device even though one is there, and halt instead.
-	$(Q)$(PYTHON) tests/qemu/run_tests.py --image $(TEST_IMG) --log-dir $(BUILD)/logs --skips 4 \
+	$(Q)$(PYTHON) tests/qemu/run_tests.py --image $(TEST_IMG) --log-dir $(BUILD)/logs --skips 5 \
 	  --log-suffix nohypervisor --without exit-device --expect '^cpu: .* hypervisor=none$$' \
-	  --screen-expect '^# ktest: PASS: [0-9]+ passed, 4 skipped, 0 failed, of [0-9]+$$' \
+	  --screen-expect '^# ktest: PASS: [0-9]+ passed, 5 skipped, 0 failed, of [0-9]+$$' \
 	  --screen-expect '^# ktest: done, halted' \
 	  -- -cpu $(QEMU_CPU),-hypervisor -device isa-debug-exit,iobase=0xf4,iosize=0x04
 	$(Q)$(PYTHON) tests/qemu/run_tests.py --image $(TEST_IMG) --log-dir $(BUILD)/logs --no-tap \
 	  --log-suffix hardware --without exit-device --without serial \
-	  --screen-expect '^# ktest: PASS: [0-9]+ passed, 14 skipped, 0 failed, of [0-9]+$$' \
+	  --screen-expect '^# ktest: PASS: [0-9]+ passed, 15 skipped, 0 failed, of [0-9]+$$' \
 	  --screen-expect '^# ktest: done, halted' -- -machine pc,i8042=off
-	$(Q)$(PYTHON) tests/qemu/run_tests.py --image $(TEST_IMG) --log-dir $(BUILD)/logs --skips 6 \
-	  --log-suffix nohpet --expect 'calibrated against the PIT' -- -machine pc,hpet=off
 	$(Q)$(PYTHON) tests/qemu/run_tests.py --image $(TEST_IMG) --log-dir $(BUILD)/logs --skips 7 \
+	  --log-suffix nohpet --expect 'calibrated against the PIT' -- -machine pc,hpet=off
+	$(Q)$(PYTHON) tests/qemu/run_tests.py --image $(TEST_IMG) --log-dir $(BUILD)/logs --skips 8 \
 	  --log-suffix nopit --expect 'calibrated against the HPET' -- -machine pc,pit=off
 	$(Q)$(PYTHON) tests/qemu/run_tests.py --image $(TEST_IMG) --log-dir $(BUILD)/logs \
 	  --log-suffix noclock --expect-panic \
 	  --expect 'no working reference clock: the PIT \(no HPET\) did not time a 50 ms window' \
 	  -- -machine pc,pit=off,hpet=off
-	$(Q)$(PYTHON) tests/qemu/run_tests.py --image $(TEST_NOHPET_IMG) --log-dir $(BUILD)/logs --skips 6 \
+	$(Q)$(PYTHON) tests/qemu/run_tests.py --image $(TEST_NOHPET_IMG) --log-dir $(BUILD)/logs --skips 7 \
 	  --expect 'HPET disabled on the command line' --expect 'calibrated against the PIT'
 	$(Q)$(PYTHON) tests/qemu/run_tests.py --image $(TEST_NOHPET_IMG) --log-dir $(BUILD)/logs \
 	  --log-suffix nopit --expect-panic --expect 'HPET disabled on the command line' \
 	  --expect 'no working reference clock: the PIT \(HPET not used\) did not time a 50 ms window' \
 	  -- -machine pc,pit=off
-	$(Q)$(PYTHON) tests/qemu/run_tests.py --image $(TEST_IMG) --log-dir $(BUILD)/logs --skips 12 \
+	$(Q)$(PYTHON) tests/qemu/run_tests.py --image $(TEST_IMG) --log-dir $(BUILD)/logs --skips 13 \
 	  --log-suffix nolapic --expect '^cpu: .* apic=0 ' \
 	  --expect '^irq: using the 8259 PIC \(the CPU has no local APIC\)$$' \
 	  --expect '^time: tick: PIT at 1000 Hz .*calibrated against the HPET$$' \
@@ -632,9 +632,9 @@ qemu-test: $(TEST_IMG) $(TEST_NOAPIC_IMG) $(TEST_NOHPET_IMG) $(TEST_QUIET_IMG) $
 	  --expect 'tick: PIT at 1000 Hz .*calibrated against the PIT' \
 	  --expect 'init: all children reaped, 0 unexpected' --expect 'init exited with status 0' \
 	  --reject '^hpet: ' -- -machine pc,acpi=off
-	$(Q)$(PYTHON) tests/qemu/run_tests.py --image $(TEST_NOAPIC_IMG) --log-dir $(BUILD)/logs --skips 12 \
+	$(Q)$(PYTHON) tests/qemu/run_tests.py --image $(TEST_NOAPIC_IMG) --log-dir $(BUILD)/logs --skips 13 \
 	  --expect 'calibrated against the HPET' --expect '^smp: 1 of 1 CPU\(s\) online \(8259 mode\)$$'
-	$(Q)$(PYTHON) tests/qemu/run_tests.py --image $(TEST_NOAPIC_IMG) --log-dir $(BUILD)/logs --skips 14 \
+	$(Q)$(PYTHON) tests/qemu/run_tests.py --image $(TEST_NOAPIC_IMG) --log-dir $(BUILD)/logs --skips 15 \
 	  --log-suffix nohpet --expect 'tick: PIT at 1000 Hz .*calibrated against the PIT' \
 	  -- -machine pc,hpet=off
 	$(Q)$(PYTHON) tests/qemu/run_tests.py --image $(TEST_NOAPIC_IMG) --log-dir $(BUILD)/logs \
@@ -642,7 +642,7 @@ qemu-test: $(TEST_IMG) $(TEST_NOAPIC_IMG) $(TEST_NOHPET_IMG) $(TEST_QUIET_IMG) $
 	  --expect 'irq: using the 8259 PIC \(noapic on the command line\)' \
 	  --expect 'no PIT: the 8259 path \(noapic on the command line\) has no other tick' \
 	  -- -machine pc,pit=off
-	$(Q)$(PYTHON) tests/qemu/run_tests.py --image $(TEST_QUIET_IMG) --log-dir $(BUILD)/logs --skips 7 \
+	$(Q)$(PYTHON) tests/qemu/run_tests.py --image $(TEST_QUIET_IMG) --log-dir $(BUILD)/logs --skips 8 \
 	  --expect 'WARNING: traps: 1 NMI\(s\) received' \
 	  --expect 'screen_shows_printed_text # SKIP no screen console' \
 	  --reject '^(cpu|vmm|pmm|initrd|screen|acpi|ioapic|lapic|irq|hpet|time|sched|smp|traps|proc|syscall|input|i8042): '
@@ -733,14 +733,14 @@ qemu-test: $(TEST_IMG) $(TEST_NOAPIC_IMG) $(TEST_NOHPET_IMG) $(TEST_QUIET_IMG) $
 	  --expect '^Welcome to minios\.$$' \
 	  --expect 'init exited with status 0' --reject '^sh> \nsh> '
 	$(Q)$(PYTHON) tests/qemu/run_tests.py --uefi --image $(UEFI_TEST_IMG) --log-dir $(BUILD)/logs \
-	  --skips 4 --expect 'calibrated against the HPET' \
+	  --skips 5 --expect 'calibrated against the HPET' \
 	  --expect '^input: PS/2 keyboard on IRQ 1, 8042 config 0x[0-9a-f]+ -> 0x65$$' \
 	  --reject 'WARNING: (i8042|input): '
 	@# The other CPUs after OVMF and ExitBootServices, where a real PC most often starts them.
 	$(Q)$(PYTHON) tests/qemu/run_tests.py --uefi --image $(UEFI_TEST_IMG) --log-dir $(BUILD)/logs \
 	  --log-suffix smp2 --skips 1 --expect '^smp: 2 of 2 CPU\(s\) online$$' -- -smp 2
 	$(Q)$(PYTHON) tests/qemu/run_tests.py --uefi --image $(UEFI_TEST_IMG) --log-dir $(BUILD)/logs \
-	  --log-suffix nogop --skips 7 \
+	  --log-suffix nogop --skips 8 \
 	  --expect 'minios-efi: no usable framebuffer \(no graphics output protocol\)' \
 	  --expect 'screen: no framebuffer from the loader: no screen console' \
 	  --expect 'calibrated against the HPET' -- -vga none
@@ -764,13 +764,13 @@ qemu-test: $(TEST_IMG) $(TEST_NOAPIC_IMG) $(TEST_NOHPET_IMG) $(TEST_QUIET_IMG) $
 	@# The boot kit's image, from a USB stick on xHCI: SeaBIOS boots its MBR, OVMF its EFI
 	@# system partition; and under the BIOS as on a real PC, with the summary on screen.
 	$(Q)$(PYTHON) tests/qemu/run_tests.py --image $(USB_IMG) --usb --log-dir $(BUILD)/logs \
-	  --log-suffix bios --skips 4 --expect 'calibrated against the HPET' --expect '^loader: BIOS$$'
+	  --log-suffix bios --skips 5 --expect 'calibrated against the HPET' --expect '^loader: BIOS$$'
 	$(Q)$(PYTHON) tests/qemu/run_tests.py --image $(USB_IMG) --usb --uefi --log-dir $(BUILD)/logs \
-	  --log-suffix uefi --skips 4 --expect 'calibrated against the HPET' --expect '^loader: UEFI$$'
+	  --log-suffix uefi --skips 5 --expect 'calibrated against the HPET' --expect '^loader: UEFI$$'
 	$(Q)$(PYTHON) tests/qemu/run_tests.py --image $(USB_IMG) --usb --log-dir $(BUILD)/logs --no-tap \
 	  --log-suffix hardware --without exit-device --without serial \
 	  --screen-expect '^# ktest: minios [0-9.]+ \($(CONFIG) build\), BIOS, .+$$' \
-	  --screen-expect '^# ktest: PASS: [0-9]+ passed, 14 skipped, 0 failed, of [0-9]+$$' \
+	  --screen-expect '^# ktest: PASS: [0-9]+ passed, 15 skipped, 0 failed, of [0-9]+$$' \
 	  --screen-expect '^# ktest: done, halted' -- -machine pc,i8042=off
 	$(Q)$(PYTHON) tests/qemu/run_tests.py --image $(BENCH_IMG) --log-dir $(BUILD)/logs --no-tap \
 	  --expect 'bench: context switch' --expect 'bench: wakeup latency, .*MLFQ\)$$' \
@@ -783,7 +783,7 @@ qemu-test: $(TEST_IMG) $(TEST_NOAPIC_IMG) $(TEST_NOHPET_IMG) $(TEST_QUIET_IMG) $
 .PHONY: test-x2apic
 test-x2apic: $(TEST_X2APIC_IMG)
 	$(Q)QEMU=$(QEMU) $(PYTHON) tests/qemu/run_tests.py --image $(TEST_X2APIC_IMG) \
-	  --log-dir $(BUILD)/logs --skips 4 \
+	  --log-dir $(BUILD)/logs --skips 5 \
 	  --expect 'x2APIC mode \(switched on by the x2apic option\)' \
 	  --expect 'calibrated against the HPET'
 	@# The option switches the boot CPU only: each other CPU must switch itself.
