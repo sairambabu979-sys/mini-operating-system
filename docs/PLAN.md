@@ -4,8 +4,8 @@
 > **v1.2.0** = the keyboard, COM1 input and the shell · **v1.3.0** = arguments for programs ·
 > **v1.4.0** = the initrd, with files programs can read · **v1.4.1** = hardening, and macOS
 > builds · **v1.5.0** = pipes · **v1.6.0** = files you can write, in `/tmp` · **v1.7.0** = the
-> suite under KVM, and a kit for real PCs; §11 records the main additions and fixes, several of
-> which fix v1.0.0 code ·
+> suite under KVM, and a kit for real PCs · **v1.8.0** = a multi-level feedback queue scheduler;
+> §11 records the main additions and fixes, several of which fix v1.0.0 code ·
 > Target: x86_64, single core, QEMU first (TCG and KVM), never yet booted on real hardware
 >
 > This is the plan as written before any code, kept as the record of what was
@@ -460,7 +460,7 @@ M6 carry most of the schedule risk.
 
 ### Stretch goals (post-v1.0, in priority order)
 1. LAPIC timer (PIT-calibrated) + IOAPIC via ACPI MADT (done, HPET-calibrated; see §11)
-2. Priority scheduling / MLFQ, with latency benchmarks against RR
+2. Priority scheduling / MLFQ, with latency benchmarks against RR (done; see §11)
 3. SMP bring-up (INIT-SIPI-SIPI, per-CPU run queues, real spinlocks)
 4. Copy-on-write `fork()`
 5. initrd + a minimal VFS, so programs no longer need embedding (done, read-only; see §11)
@@ -586,6 +586,12 @@ or something the implementation taught us.
 |------|-------|
 | KVM, and a kit for real PCs | CI's `kvm` job runs the whole suite again under KVM, `-cpu host`, on GitHub's runners (AMD EPYC 7763 and 9V74, and Intel Xeon 6975P-C, so far), in debug and release; the runner refuses a host without `/dev/kvm`, and the guest must see KVM's CPUID signature. KVM exposed two failures, both in the tests: A20 cannot be turned off under KVM, and a gdb software breakpoint cannot be set before the kernel's page tables exist. The ktest image now works on a real PC: QEMU's exit device is used only if it answers; without it the kernel leaves a summary on screen (version, loader, CPU, counts, first failure) and halts; tests that type through 8042 command `0xD2` or the UART's loopback skip, with the reason, where those do not work. `make usb-image` builds one image a PC boots from a USB stick by BIOS or UEFI. The runner boots QEMU without the exit device, COM1 or the 8042 and reads the VGA text screen through QMP. See [hardware.md](hardware.md) and [design/boot.md](design/boot.md). |
 
+**Built after v1.7.0** (released as v1.8.0)
+
+| Item | Notes |
+|------|-------|
+| A multi-level feedback queue (stretch goal 2) | Three levels with 2, 5 and 10 ms slices replace round robin: a task that uses a slice of CPU at its level moves down one, a task that wakes above the running one preempts it, the task it cuts short keeps its place, and once a second tasks that wait or starve go back to the top. Slices count ticks, so CPU-bound tasks still share the bottom exactly; runs shorter than a tick are charged with the TSC, so a task that sleeps across every tick cannot stay on top. `sched=rr` keeps round robin, as the benchmark's baseline and a fallback, and `make test` runs the suite under it too. `make bench` measures the wakeup latency of a thread beside four CPU-bound ones: about 1 µs under MLFQ and 48 ms under round robin, under TCG. Two of the design's rules were wrong, and the fairness test caught both (below). See [design/scheduler.md](design/scheduler.md). |
+
 **Learned the hard way** (each one is now covered by a test or a check)
 
 - The early page-table pool sits in the kernel image, whose direct-map
@@ -650,6 +656,23 @@ or something the implementation taught us.
   once on a cold 4 GiB release run: under emulation, iterations per tick
   follow the host. It now compares CPU time in ticks, which round robin
   divides exactly (instrumented runs: 110 ticks for each of four threads).
+- The MLFQ design sent a task cut short by a wakeup to the back of its
+  level, so it waited a whole round for the rest of its slice and another
+  for its next one: every cut cost it a slice. The console thread wakes
+  every 50 ms, and in 400 ms two of four spinners fell 40 ticks behind the
+  other two. A task cut short now keeps its place at the front.
+- The design's boost put every task back on top once a second, as the
+  textbook rule does. That restarts the round at the bottom, so tasks that
+  had their turn in it stay a slice ahead of those that had not, for good.
+  The boost now lifts only tasks that wait or starve, and the fairness
+  test forces a boost halfway through.
+- That forced boost assumed it was the only one the threads would see. The
+  marks are period-relative, so on KVM in CI the phase put a periodic boost
+  just before it: the periodic one cleared every queued thread's
+  `ran_lately`, the forced one took three of the four for starved and
+  lifted them 7 ticks each at the upper levels, and the run failed 13 ticks
+  apart. The test now waits until the period has room for its window, so
+  the forced boost is the only one inside it.
 
 **Found by an adversarial audit** of the code after the APIC work. Each fix
 has a test:

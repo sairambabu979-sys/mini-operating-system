@@ -31,8 +31,8 @@ lapic: id 0, version 0x14, 6 LVT entries, at 0xfee00000
 irq: using the local APIC and 24 I/O APIC pin(s)
 hpet: 100.000000 MHz, 64-bit counter, 3 comparators, at 0xfed00000
 time: tick: local APIC timer at 1000 Hz (1000004 ns/tick); TSC 2100.897 MHz; calibrated against the HPET
-sched: round robin, 10 ms slices, 16 KiB kernel stacks
-minios 1.7.0 (x86_64, debug build)
+sched: MLFQ, 3 levels (2/5/10 ms slices), boost every 1000 ms, 16 KiB kernel stacks
+minios 1.8.0 (x86_64, debug build)
 ...
 init: pid 3, starting 11 programs
 hello: hello from ring 3, pid 4
@@ -43,9 +43,9 @@ WARNING: proc: privileged[12]: killed by #GP general protection at 0x400020 (err
 kread: reading the kernel image at 0xffffffff80100000
 WARNING: proc: kread[13]: killed by #PF page fault at 0x400020 (address 0xffffffff80100000, error 0x5)
 badptr: 0 failure(s)
-spinner[5]: done after 152 ms of busy work
-sleeper: slept 3 x 40 ms, 142 ms elapsed
 fpu[8]: XMM state intact across 300 yields
+sleeper: slept 3 x 40 ms, 123 ms elapsed
+spinner[5]: done after 150 ms of busy work
 init: all children reaped, 0 unexpected
 ```
 
@@ -130,6 +130,7 @@ the first line break). Unknown options are ignored.
 | `noapic` | 8259 PIC and PIT tick instead of the I/O APIC and LAPIC timer |
 | `x2apic` | switch the local APIC from xAPIC to x2APIC mode, if the CPU has x2APIC; no effect on the 8259 path |
 | `nohpet` | calibrate against PIT channel 2 instead of the HPET |
+| `sched=rr` | round robin: every task on one level, instead of the multi-level feedback queue; any other value is ignored with a warning |
 | `ktest` | run the in-kernel test suite, report TAP and a summary for the screen, exit QEMU with its result; without QEMU's exit device (a real PC), halt with the summary on screen |
 | `ktest-plant-failure` | with `ktest`, make two tests fail, one a failed check and one returning with interrupts off, for the runner's own tests |
 | `bench` | run the microbenchmarks, exit QEMU |
@@ -144,6 +145,7 @@ same kernel with a fixed command line: `disk-ktest.img` and
 `disk-uefi-ktest.img` (`ktest`), `disk-ktest-noapic.img` (`ktest noapic`),
 `disk-ktest-nohpet.img` (`ktest nohpet`), `disk-ktest-quiet.img` (`ktest
 console=serial loglevel=warn`), `disk-ktest-x2apic.img` (`ktest x2apic`),
+`disk-ktest-rr.img` (`ktest sched=rr`),
 `disk-ktest-planted.img` (`ktest ktest-plant-failure`), `usb-ktest.img`
 (`ktest`, booting under the BIOS and UEFI),
 `disk-panic.img` (`selftest=panic`), `disk-demo.img`, `disk-uefi-demo.img` and
@@ -151,7 +153,7 @@ the three `disk-a20-*.img` (`exit-after-init`), `disk-shell.img` and
 `disk-uefi-shell.img` (`init=sh exit-after-init`), `disk-badinit.img`
 (`init=no-such-prog exit-after-init`), `disk-noinitrd.img` and
 `disk-badinitrd.img` (`exit-after-init`, without an initrd and with one that
-is not an archive: both must panic, as init lives in the initrd), `disk-bench.img` (`bench`), and the two
+is not an archive: both must panic, as init lives in the initrd), `disk-bench.img` (`bench`), `disk-bench-rr.img` (`bench sched=rr`), and the two
 `disk-selftest-*.img`. Every other image carries the initrd.
 
 ## What is in it
@@ -163,7 +165,7 @@ is not an archive: both must panic, as init lives in the initrd), `disk-bench.im
 | **Memory** | E820 sanitizer. Buddy allocator (pure, fuzzed on the host). Own page tables bootstrapped without an allocator. Direct map of RAM only: non-executable, with the kernel image read-only through it. NX, WP, SMEP, SMAP. Guard-paged `vmalloc` that reuses a freed range, for the same size, only after 16 newer frees. Slab `kmalloc`, with use-after-free, double-free and overflow detection in debug builds. |
 | **Console** | COM1, plus a screen: UEFI GOP framebuffer (write-combining) or BIOS VGA text, so a machine without a serial port can still show the boot and later panics, if its firmware leaves VGA text mode or a linear 32-bit GOP framebuffer. A log ring replays the boot onto the screen. Outside a panic, drawing never runs with interrupts off once they are on, because a slow scroll would cost the clock ticks. |
 | **Interrupts** | ACPI discovery (RSDP, RSDT/XSDT, MADT, HPET; parser fuzzed on the host). Local APIC (xAPIC, or x2APIC when the firmware chose it or the `x2apic` option asks) + I/O APIC with interrupt source overrides honored. LAPIC timer and TSC calibrated against the HPET (or PIT channel 2), with each endpoint bracketed so a preemption cannot skew it, every wait bounded and implausible rates rejected: a broken HPET falls back to the PIT, and no working clock at all is a clear panic, not a hang. The 8259 + PIT path kept as a tested fallback (`noapic`). IRQ-safe spinlocks that report recursive locking instead of deadlocking. |
-| **Scheduling** | Preemptive round robin. Preemption on interrupt exit, only when no lock is held. Wait queues that cannot lose wakeups, even when preempted mid-wait. Sleeping mutexes, sleep, exit codes, orphan adoption. |
+| **Scheduling** | A multi-level feedback queue: three levels with 2, 5 and 10 ms slices. Tasks that mostly wait stay on top and preempt CPU-bound ones the moment they wake; CPU-bound tasks sink and share the bottom exactly, round robin. Runs shorter than a tick are charged with the TSC, so no task can hide between ticks, and once a second tasks that wait or starve go back to the top. `sched=rr` turns it into plain round robin. Preemption on interrupt exit, only when no lock is held. Wait queues that cannot lose wakeups, even when preempted mid-wait. Sleeping mutexes, sleep, exit codes, orphan adoption. |
 | **Processes** | Per-process address spaces, ELF loader, syscall/sysret. SYSRET avoided for non-canonical returns (CVE-2012-0217), with recovery when `iretq` itself faults. Validated user copies. Eager FPU switching, from a zeroed initial state. Faults kill only the faulting process (a machine check panics). RFLAGS.NT and AC set in ring 3 can neither crash another task nor switch SMAP off. |
 | **Input** | PS/2 keyboard through the 8042 (translation to scan code set 1, US layout, every controller wait bounded, the A20 and reset lines never touched) on IRQ 1, and COM1 receive on IRQ 4, into one queue that `read()` drains: raw bytes, no echo. `read()` blocks without losing a wakeup and rejects a bad buffer before taking a byte. The shell edits the line itself (Backspace, Ctrl-U, Ctrl-C, Ctrl-D; escape sequences swallowed) and runs programs by name, with up to 8 arguments split at spaces, alone or as a pipeline `a | b | c`, with `< file`, `> file` and `>> file`. |
 | **Files** | An initrd (a ustar archive the build makes with every program in `/bin` and `rootfs/` at `/`) that both loaders hand over and the kernel reserves, checks and runs programs from. `open`, `read`, `write`, `close`, `readdir`, `fstat` and `unlink` by absolute path: the initrd read-only, and `/tmp`, up to 32 files and 1 MiB in RAM, gone at reboot. A process's fds point at shared, counted open files (the console, an initrd file, a `/tmp` file, a pipe end), 0-2 given by `spawn` and 8 more of its own, all closed at exit. `pipe()`: a 4 KiB buffer with blocking reads and writes, the end of input when the last writer goes, `-EPIPE` when the last reader does. `cat`, `ls` and `wc`, and a shell whose `help` lists `/bin`. The tar reader (fuzzed), the path layer and `/tmp`'s core (checked against a model) are pure code, host-tested; the kernel tests check every file against a hash manifest written into the initrd. |
@@ -179,7 +181,7 @@ is not an archive: both must panic, as init lives in the initrd), `disk-bench.im
  ├───────────────── syscall / sysret · interrupts · exceptions ──────────┤
  │  ring 0                                                               │
  │   proc/    process spawn, ELF validation, syscalls, user copies       │
- │   sched/   round robin, wait queues, sleep, mutex   ── switch.asm     │
+ │   sched/   MLFQ, wait queues, sleep, mutex          ── switch.asm     │
  │   mm/      vmalloc · kmalloc · VMM (page tables) · PMM (buddy)        │
  │   core/    panic + ksyms, klog, irq, time, input, UBSan, ktest, bench │
  │   arch/    GDT/TSS, IDT + isr.asm, syscall.asm, FPU, per-CPU, LAPIC   │
@@ -210,7 +212,7 @@ x2APIC run in a job of its own.
 |-------|-----------|-------|
 | Host unit tests | Kernel code built for Linux under ASan + UBSan. printf against glibc (20k random formats); memory-map sanitizer against brute force; buddy allocator fuzz with full verification; ELF validator, ACPI table parser and initrd (tar) reader against hostile and randomly corrupted input; the console's text grid against a reference terminal model on random output, and its pixel drawing exact to the byte; the COM1 and 8042 drivers against model devices, including an 8042 that does not echo command `0xD2`. | `tests/host/` |
 | Binary checks | No SSE/AVX in kernel code; W^X segment layout; entry point. Build-time guard for `-mno-red-zone`, `-mgeneral-regs-only`, `-mcmodel=kernel`. | `tools/check_kernel.py`, `Makefile` |
-| In-kernel tests | 168 `KTEST()`s (161 in release builds, which compile out the 7 that test debug-only checks), TAP over serial, booted with **128 MiB and 4 GiB** of RAM, on the APIC path with an HPET, without one, with `nohpet` and without a PIT, and on the legacy 8259 path: chosen by `noapic`, or automatically on a CPU without a local APIC. A machine with neither clock, and the 8259 path without a PIT, must panic with a clear message. Each run states its exact number of skipped tests (from 1 on the default path to 11 on the 8259 path without an HPET) and, except under `loglevel=warn`, which hides the line, the clock the calibration must report. Every protection is checked by attempting the forbidden access. | `tests/kernel/` |
+| In-kernel tests | 172 `KTEST()`s (165 in release builds, which compile out the 7 that test debug-only checks), TAP over serial, booted with **128 MiB and 4 GiB** of RAM, on the APIC path with an HPET, without one, with `nohpet` and without a PIT, on the legacy 8259 path (chosen by `noapic`, or automatically on a CPU without a local APIC), and under round robin (`sched=rr`). A machine with neither clock, and the 8259 path without a PIT, must panic with a clear message. Each run states its exact number of skipped tests (from 1 on the default path to 11 on the 8259 path without an HPET) and, except under `loglevel=warn`, which hides the line, the clock the calibration must report. Every protection is checked by attempting the forbidden access. | `tests/kernel/` |
 | KVM | `make test QEMU_ACCEL=kvm`: every run above and below boots under KVM on the host's CPU (`-cpu host`), with the same expectations, apart from the A20 methods, which KVM cannot test (A20 is always on). The first run requires the guest to see KVM's CPUID signature (`hypervisor=KVMKVMKVM`), and the runner refuses to start without `/dev/kvm`. CI runs it on GitHub's runners, which have been AMD EPYC (7763, 9V74) and Intel Xeon (6975P-C). | CI's `kvm` job |
 | As on a real PC | The in-kernel suite with no isa-debug-exit: the kernel halts, and the runner reads the VGA text screen through QMP until it holds still and shows the summary. Then with no exit device, no COM1 and no 8042: 11 tests skip, none fails. With CPUID's hypervisor bit hidden, the kernel must leave an exit device that is there untouched and halt, as on bare metal. Two failures planted on purpose (a failed check, and a test that returns with interrupts off) must fail the run, the first summarized on screen with its test, file, line and message. | `disk-ktest.img`, `disk-ktest-planted.img` |
 | Boot kit | `usb-ktest.img` from a USB stick on xHCI: SeaBIOS boots its MBR and OVMF its EFI system partition, and each runs the whole suite; then under the BIOS as on a real PC, summary on screen. | `usb-ktest.img` |
@@ -220,7 +222,7 @@ x2APIC run in a job of its own.
 | UEFI | The whole in-kernel suite and the `init` demo again, booted through OVMF and the UEFI loader. The demo boots a second time with 8 GiB of RAM, where OVMF loads the loader above 4 GiB; the run requires the loader's logged address to be above 4 GiB. Without a GOP (`-vga none`) and with a Blt-only one, the console must stay on serial; a panic drawn on the framebuffer must complete with no nested panic. | `disk-uefi-*.img` |
 | A20 | Three test builds of stage 2, one per method (`bios`, `kbc`, `fast`). Each turns A20 off, checks that addresses wrap, lets only its own method turn A20 back on, prints `A20 test: off, then on by <method>`, and boots through to the end of `init`. | `disk-a20-*.img` |
 | x2APIC | The whole in-kernel suite with the `x2apic` option, which switches the local APIC to x2APIC mode; a test requires that mode. Needs QEMU 9.0 or later, so it is a separate target: `make test-x2apic QEMU=...`. CI builds QEMU 9.2.0 for it. | `disk-ktest-x2apic.img` |
-| Benchmarks | Smoke run of `make bench`. | `disk-bench.img` |
+| Benchmarks | Smoke run of `make bench`, its wakeup latency line included. | `disk-bench.img` |
 | gdb helpers | `minios-tasks` and `minios-ptwalk` run by gdb against a live kernel, output matched against patterns (`make gdb-test`). | `tests/gdb/` |
 
 Some of what the in-kernel tests prove:
@@ -273,6 +275,19 @@ for hardware numbers.
 | syscall round trip (`getpid`, from ring 3) | 472 |
 | `kmalloc` + `kfree`, 64 B | 552 |
 | `pmm_alloc_page` + `pmm_free_page` | 1005 |
+
+Wakeup latency, from a wakeup to running, for a thread that sleeps 2 ticks
+at a time beside four CPU-bound threads, over 1.1 s. Release build, QEMU
+11.1 TCG on an Apple Silicon Mac, three runs:
+
+| Policy | Median | Max | Wakeups |
+|--------|-------:|----:|--------:|
+| MLFQ | 1 µs | 99 µs | 550 |
+| round robin (`sched=rr`) | 47.9 ms | 48.0 ms | 28 |
+
+Under round robin the thread waits out the rest of a busy thread's slice
+and three whole slices more, 38 ticks, which TCG stretched to 48 ms on this
+host. Under MLFQ it runs as the timer interrupt that woke it returns.
 
 ## Known limitations
 

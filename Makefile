@@ -285,6 +285,7 @@ TEST_NOAPIC_IMG := $(BUILD)/disk-ktest-noapic.img
 TEST_NOHPET_IMG := $(BUILD)/disk-ktest-nohpet.img
 TEST_QUIET_IMG  := $(BUILD)/disk-ktest-quiet.img
 TEST_X2APIC_IMG := $(BUILD)/disk-ktest-x2apic.img
+TEST_RR_IMG     := $(BUILD)/disk-ktest-rr.img
 PANIC_IMG       := $(BUILD)/disk-panic.img
 DEMO_IMG        := $(BUILD)/disk-demo.img
 SHELL_IMG       := $(BUILD)/disk-shell.img
@@ -292,6 +293,7 @@ BADINIT_IMG     := $(BUILD)/disk-badinit.img
 NOINITRD_IMG    := $(BUILD)/disk-noinitrd.img
 BADINITRD_IMG   := $(BUILD)/disk-badinitrd.img
 BENCH_IMG       := $(BUILD)/disk-bench.img
+BENCH_RR_IMG    := $(BUILD)/disk-bench-rr.img
 HANG_IMG        := $(BUILD)/disk-selftest-hang.img
 TRIPLEFAULT_IMG := $(BUILD)/disk-selftest-triplefault.img
 PLANTED_IMG     := $(BUILD)/disk-ktest-planted.img
@@ -309,11 +311,13 @@ $(eval $(call bios_image,$(TEST_NOAPIC_IMG),ktest noapic))
 $(eval $(call bios_image,$(TEST_NOHPET_IMG),ktest nohpet))
 $(eval $(call bios_image,$(TEST_QUIET_IMG),ktest console=serial loglevel=warn))
 $(eval $(call bios_image,$(TEST_X2APIC_IMG),ktest x2apic))
+$(eval $(call bios_image,$(TEST_RR_IMG),ktest sched=rr))
 $(eval $(call bios_image,$(PANIC_IMG),selftest=panic))
 $(eval $(call bios_image,$(DEMO_IMG),exit-after-init))
 $(eval $(call bios_image,$(SHELL_IMG),init=sh exit-after-init))
 $(eval $(call bios_image,$(BADINIT_IMG),init=no-such-prog exit-after-init))
 $(eval $(call bios_image,$(BENCH_IMG),bench))
+$(eval $(call bios_image,$(BENCH_RR_IMG),bench sched=rr))
 $(eval $(call bios_image,$(HANG_IMG),selftest=hang))
 $(eval $(call bios_image,$(TRIPLEFAULT_IMG),selftest=triplefault))
 $(eval $(call bios_image,$(PLANTED_IMG),ktest ktest-plant-failure))
@@ -404,7 +408,7 @@ $(DISK_IMG): $(STAGE1) $(STAGE2) $(KERNEL_STRIPPED) $(INITRD) tools/mkimage.py $
 	  --kernel $(KERNEL_STRIPPED) --initrd $(INITRD) --cmdline "$(CMDLINE)" -o $@
 
 .PHONY: all
-all: $(DISK_IMG) $(TEST_IMG) $(TEST_NOAPIC_IMG) $(TEST_NOHPET_IMG) $(TEST_QUIET_IMG) $(PANIC_IMG) $(DEMO_IMG) $(BENCH_IMG) \
+all: $(DISK_IMG) $(TEST_IMG) $(TEST_NOAPIC_IMG) $(TEST_NOHPET_IMG) $(TEST_QUIET_IMG) $(TEST_RR_IMG) $(PANIC_IMG) $(DEMO_IMG) $(BENCH_IMG) \
 	$(HANG_IMG) $(TRIPLEFAULT_IMG) $(PLANTED_IMG) $(UEFI_IMG) $(UEFI_TEST_IMG) $(UEFI_DEMO_IMG) $(A20_IMGS) \
 	$(SHELL_IMG) $(BADINIT_IMG) $(UEFI_SHELL_IMG) $(NOINITRD_IMG) $(BADINITRD_IMG) $(KERNEL_ELF) \
 	$(INITRD) $(USB_IMG)
@@ -437,8 +441,10 @@ ovmf_drives = -drive if=pflash,format=raw,readonly=on,file="$$code" \
 run-uefi: $(UEFI_IMG)
 	@$(ovmf_setup) $(QEMU) $(subst $(DISK_IMG),$(UEFI_IMG),$(QEMU_RUN_FLAGS)) $(ovmf_drives) $(QEMU_EXTRA)
 # Numbers under TCG reflect the emulator too; use QEMU_EXTRA="-enable-kvm -cpu host" for real ones.
-bench: $(BENCH_IMG)
+# The second run is round robin (sched=rr), for its wakeup latency.
+bench: $(BENCH_IMG) $(BENCH_RR_IMG)
 	$(Q)$(QEMU) $(subst $(DISK_IMG),$(BENCH_IMG),$(QEMU_FLAGS)) $(QEMU_EXTRA) | grep --line-buffered 'bench:' || true
+	$(Q)$(QEMU) $(subst $(DISK_IMG),$(BENCH_RR_IMG),$(QEMU_FLAGS)) $(QEMU_EXTRA) | grep --line-buffered 'bench: wakeup' || true
 
 run: $(DISK_IMG)
 	$(QEMU) $(QEMU_RUN_FLAGS) $(QEMU_EXTRA)
@@ -535,7 +541,7 @@ A20_STUCK_ON    := A20 test: A20 cannot be turned off here; $$m not tested
 A20_EXPECT      := $(if $(filter kvm,$(QEMU_ACCEL)),$(A20_STUCK_ON),$(A20_OFF_THEN_ON))
 X10  := xxxxxxxxxx
 X100 := $(X10)$(X10)$(X10)$(X10)$(X10)$(X10)$(X10)$(X10)$(X10)$(X10)
-qemu-test: $(TEST_IMG) $(TEST_NOAPIC_IMG) $(TEST_NOHPET_IMG) $(TEST_QUIET_IMG) $(PANIC_IMG) $(DEMO_IMG) $(BENCH_IMG) $(HANG_IMG) \
+qemu-test: $(TEST_IMG) $(TEST_NOAPIC_IMG) $(TEST_NOHPET_IMG) $(TEST_QUIET_IMG) $(TEST_RR_IMG) $(PANIC_IMG) $(DEMO_IMG) $(BENCH_IMG) $(HANG_IMG) \
 	  $(TRIPLEFAULT_IMG) $(PLANTED_IMG) $(UEFI_TEST_IMG) $(UEFI_DEMO_IMG) $(A20_IMGS) $(SHELL_IMG) $(BADINIT_IMG) \
 	  $(NOINITRD_IMG) $(BADINITRD_IMG) \
 	  $(UEFI_SHELL_IMG) $(USB_IMG)
@@ -544,10 +550,13 @@ qemu-test: $(TEST_IMG) $(TEST_NOAPIC_IMG) $(TEST_NOHPET_IMG) $(TEST_QUIET_IMG) $
 	  --planted-image $(PLANTED_IMG) --panic-image $(BADINIT_IMG) --log-dir $(BUILD)/logs
 	$(Q)$(PYTHON) tests/qemu/run_tests.py --image $(TEST_IMG) --log-dir $(BUILD)/logs --skips 1 \
 	  --expect '^cpu: .* hypervisor=$(QEMU_SIGNATURE)$$' --expect '^cpu: $(QEMU_BRAND)$$' \
-	  --expect 'calibrated against the HPET' \
+	  --expect 'calibrated against the HPET' --expect '^sched: MLFQ, 3 levels ' \
 	  --expect '^input: PS/2 keyboard on IRQ 1, 8042 config 0x[0-9a-f]+ -> 0x61$$' \
 	  --expect '^input: COM1 receive on IRQ 4$$' --expect '^# 1 [a-z0-9_]+$$' \
 	  --reject 'WARNING: (i8042|input): ' --reject 'done, halted'
+	@# Round robin: the suite again with every task on one level (the four MLFQ tests skip).
+	$(Q)$(PYTHON) tests/qemu/run_tests.py --image $(TEST_RR_IMG) --log-dir $(BUILD)/logs --skips 5 \
+	  --expect '^sched: round robin \(sched=rr\)'
 	$(Q)$(PYTHON) -c 'import sys; sys.stdout.buffer.write(bytes(range(240)))' > $(BUILD)/typeahead.bin
 	$(Q)$(PYTHON) tests/qemu/run_tests.py --image $(TEST_IMG) --log-dir $(BUILD)/logs --skips 1 \
 	  --log-suffix typeahead --stdin-file $(BUILD)/typeahead.bin \
@@ -739,8 +748,8 @@ qemu-test: $(TEST_IMG) $(TEST_NOAPIC_IMG) $(TEST_NOHPET_IMG) $(TEST_QUIET_IMG) $
 	  --screen-expect '^# ktest: PASS: [0-9]+ passed, 11 skipped, 0 failed, of [0-9]+$$' \
 	  --screen-expect '^# ktest: done, halted' -- -machine pc,i8042=off
 	$(Q)$(PYTHON) tests/qemu/run_tests.py --image $(BENCH_IMG) --log-dir $(BUILD)/logs --no-tap \
-	  --expect 'bench: context switch' --expect 'bench: syscall round trip' \
-	  --expect 'user benchmark exit 0'
+	  --expect 'bench: context switch' --expect 'bench: wakeup latency, .*MLFQ\)$$' \
+	  --expect 'bench: syscall round trip' --expect 'user benchmark exit 0'
 
 # The suite in x2APIC mode, the mode recent Intel firmware hands over in.
 # QEMU emulates x2APIC under TCG only from 9.0 (Ubuntu 24.04 ships 8.2),
