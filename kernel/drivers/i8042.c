@@ -7,6 +7,7 @@
 #include <arch/io.h>
 #include <arch/irqflags.h>
 #include <core/klog.h>
+#include <core/spinlock.h>
 #include <core/time.h>
 #include <drivers/i8042.h>
 
@@ -85,12 +86,19 @@ static bool read_data(u8 *value, u64 us)
     return true;
 }
 
+/*
+ * A command and its reply or data byte go together: the IRQ 1 handler,
+ * which runs on the boot CPU, must not take a reply meant for a command
+ * another CPU sent, and two commands must not interleave.
+ */
+static struct spinlock lock = SPINLOCK_INIT("i8042");
+
 bool i8042_read_config(u8 *config)
 {
-    irqflags_t flags = arch_irq_save(); /* the IRQ 1 handler must not take the reply */
+    irqflags_t flags = spin_lock_irqsave(&lock);
     bool ok = write_cmd(CMD_READ_CONFIG) && read_data(config, WAIT_US);
 
-    arch_irq_restore(flags);
+    spin_unlock_irqrestore(&lock, flags);
     return ok;
 }
 
@@ -190,17 +198,22 @@ dead:
 
 int i8042_read_kbd(void)
 {
+    irqflags_t flags = spin_lock_irqsave(&lock);
     u8 st = inb(PORT_STATUS);
+    int got = I8042_EMPTY;
 
-    if (st == ST_ABSENT || !(st & ST_OUT_FULL))
-        return I8042_EMPTY;
-    u8 byte = inb(PORT_DATA);
+    if (st != ST_ABSENT && (st & ST_OUT_FULL)) {
+        u8 byte = inb(PORT_DATA);
 
-    if (st & ST_AUX) {
-        aux_dropped++;
-        return I8042_AUX;
+        if (st & ST_AUX) {
+            aux_dropped++;
+            got = I8042_AUX;
+        } else {
+            got = byte;
+        }
     }
-    return byte;
+    spin_unlock_irqrestore(&lock, flags);
+    return got;
 }
 
 u64 i8042_aux_dropped(void)
@@ -230,9 +243,9 @@ bool i8042_test_set_fake_kbd(bool echoes)
 
 bool i8042_test_put(u8 byte)
 {
-    irqflags_t flags = arch_irq_save(); /* the command and its byte go together */
+    irqflags_t flags = spin_lock_irqsave(&lock);
     bool ok = write_cmd(CMD_FAKE_KBD) && write_data(byte);
 
-    arch_irq_restore(flags);
+    spin_unlock_irqrestore(&lock, flags);
     return ok;
 }

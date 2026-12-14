@@ -18,7 +18,7 @@ void sched_arch_switch(struct task *prev, struct task *next)
      * percpu) land on the incoming task's kernel stack. */
     if (next->kstack_top) {
         tss_set_kernel_stack(next->kstack_top);
-        percpu.kernel_rsp = next->kstack_top;
+        cpus[this_cpu_id()].kernel_rsp = next->kstack_top;
     }
 
     /* Kernel threads run on the kernel's own tables. */

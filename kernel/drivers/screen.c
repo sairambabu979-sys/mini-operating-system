@@ -64,11 +64,12 @@ static void putc_grid(char c)
  */
 static void render(void)
 {
-    if (console_is_live() && !panic_in_progress() && (!arch_irqs_enabled() || preempt_count == 0)) {
+    if (console_is_live() && !panic_in_progress() &&
+        (!arch_irqs_enabled() || preempt_count() == 0)) {
         render_violations++;
 #ifdef CONFIG_DEBUG
         panic("screen: render with interrupts %s, preempt count %u",
-              arch_irqs_enabled() ? "on" : "off", preempt_count);
+              arch_irqs_enabled() ? "on" : "off", preempt_count());
 #endif
     }
     textgrid_render(&grid);

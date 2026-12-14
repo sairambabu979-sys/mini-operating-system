@@ -8,6 +8,7 @@
 #include <core/boot.h>
 #include <core/ktest.h>
 #include <core/printk.h>
+#include <core/spinlock.h>
 #include <lib/printf.h>
 #include <version.h>
 
@@ -17,10 +18,13 @@ static int current_failures;
 static const char *current_skip;
 static const char *current_name;
 static char first_failure[160]; /* "test: file:line: message" of the run's first failure */
+/* A test's threads can fail at once, on different CPUs. */
+static struct spinlock fail_lock = SPINLOCK_INIT("ktest");
 
 void ktest_fail(const char *file, int line, const char *fmt, ...)
 {
     va_list ap;
+    irqflags_t flags = spin_lock_irqsave(&fail_lock);
 
     current_failures++;
     kprintf("    # %s:%d: ", file, line);
@@ -28,16 +32,17 @@ void ktest_fail(const char *file, int line, const char *fmt, ...)
     kvprintf(fmt, ap);
     va_end(ap);
     kprintf("\n");
-    if (first_failure[0])
-        return;
-    int n =
-        k_snprintf(first_failure, sizeof(first_failure), "%s: %s:%d: ", current_name, file, line);
+    if (!first_failure[0]) {
+        int n = k_snprintf(first_failure, sizeof(first_failure), "%s: %s:%d: ", current_name, file,
+                           line);
 
-    if (n > 0 && (usize)n < sizeof(first_failure)) {
-        va_start(ap, fmt);
-        k_vsnprintf(first_failure + n, sizeof(first_failure) - (usize)n, fmt, ap);
-        va_end(ap);
+        if (n > 0 && (usize)n < sizeof(first_failure)) {
+            va_start(ap, fmt);
+            k_vsnprintf(first_failure + n, sizeof(first_failure) - (usize)n, fmt, ap);
+            va_end(ap);
+        }
     }
+    spin_unlock_irqrestore(&fail_lock, flags);
 }
 
 void ktest_skip(const char *reason)

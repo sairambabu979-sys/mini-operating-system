@@ -221,6 +221,7 @@ static __noreturn void run_init(const char *cmdline)
 
 __noreturn void kmain(u64 boot_info_phys)
 {
+    percpu_init(0); /* first: every spinlock reads this CPU's id through GS */
     serial_init();
     boot_info = validate_boot_info(boot_info_phys);
     apply_cmdline(boot_info->cmdline);
@@ -239,7 +240,6 @@ __noreturn void kmain(u64 boot_info_phys)
     acpi_init(boot_info);
     irq_init();
     time_init();
-    percpu_init();
     fpu_init();
     syscall_init();
     sched_init();

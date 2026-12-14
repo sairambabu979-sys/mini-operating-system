@@ -174,7 +174,7 @@ static void wake_locked(struct task *t)
      * the same level waits its turn.
      */
     if (current_task == idle_task || t->level < current_task->level)
-        need_resched = true;
+        set_need_resched(true);
 }
 
 static void wake_queue_locked(struct wait_queue *wq, bool all)
@@ -353,13 +353,13 @@ static void __schedule(bool preempted)
     struct task *prev = current_task;
     irqflags_t flags;
 
-    if (preempt_count != 0)
-        panic("schedule() while atomic (preempt_count %u, task %s)", preempt_count, prev->name);
+    if (preempt_count() != 0)
+        panic("schedule() while atomic (preempt_count %u, task %s)", preempt_count(), prev->name);
     if (in_irq())
         panic("schedule() called from an IRQ handler");
 
     lock_sched(&flags);
-    need_resched = false;
+    set_need_resched(false);
 
     u64 now = rdtsc();
     bool used = prev != idle_task && charge(prev, now); /* before queueing: it may move down */
@@ -417,7 +417,7 @@ void sched_preempt(void)
 /* Strong definition of the IRQ layer's weak hook: the preemption point. */
 void irq_exit_hook(void)
 {
-    if (need_resched && preempt_count == 0 && running)
+    if (need_resched() && preempt_count() == 0 && running)
         sched_preempt();
 }
 
@@ -456,7 +456,7 @@ static void boost_locked(u64 now)
         }
     }
     if (lifted_queued && current_task != idle_task && current_task->level > 0)
-        need_resched = true;
+        set_need_resched(true);
     last_boost_tick = now;
     boost_requested = false;
 }
@@ -479,11 +479,11 @@ static void sched_tick(void)
 
     if (current_task == idle_task) {
         if (any_queued())
-            need_resched = true;
+            set_need_resched(true);
     } else if (current_task->time_slice > 0) {
         current_task->time_slice--;
         if (current_task->time_slice == 0)
-            need_resched = true;
+            set_need_resched(true);
     }
     if (top_level == 0 && (boost_requested || now - last_boost_tick >= SCHED_BOOST_TICKS))
         boost_locked(now);
