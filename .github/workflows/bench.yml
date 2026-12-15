@@ -1,0 +1,55 @@
+name: bench
+
+# The scheduler benchmarks on demand, under KVM on the runner's own CPU, so
+# the numbers are not the emulator's. Run it from the Actions tab or with
+# `gh workflow run bench.yml --ref <branch>`; the bench lines and the full
+# log are uploaded. `make bench` itself stays TCG by default.
+on:
+  workflow_dispatch:
+    inputs:
+      config:
+        description: build config
+        type: choice
+        options: [release, debug]
+        default: release
+
+permissions:
+  contents: read
+
+jobs:
+  kvm-bench:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - name: Enable KVM
+        run: |
+          if [ ! -e /dev/kvm ]; then
+            echo "::error::this runner has no /dev/kvm: the benchmark cannot run under KVM"
+            exit 1
+          fi
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
+            sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm --settle
+          if [ ! -r /dev/kvm ] || [ ! -w /dev/kvm ]; then
+            echo "::error::/dev/kvm is still not usable by $(id -un) after the udev rule"
+            ls -l /dev/kvm
+            exit 1
+          fi
+          lscpu | grep -E '^(Model name|Vendor ID|Flags)' | cut -c1-200
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang lld llvm nasm gcc make python3 qemu-system-x86
+      - name: Bench under KVM
+        run: |
+          make -j"$(nproc)" CONFIG=${{ inputs.config }} bench \
+            QEMU_EXTRA="-enable-kvm -cpu host" 2>&1 | tee bench.log
+      - name: Upload bench log
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: minios-bench-kvm
+          path: bench.log
+          if-no-files-found: ignore
