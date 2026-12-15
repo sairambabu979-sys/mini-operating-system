@@ -187,7 +187,9 @@ static int test_fault(void)
         return failures;
     }
     if (pid == 0) {
-        *(volatile int *)0 = 1; /* the child's #PF, not the parent's */
+        /* The child's #PF, not the parent's. Inline asm keeps clang-tidy's
+         * analyzer from calling the fault it is meant to cause a bug. */
+        __asm__ volatile("movl $1, 0" ::: "memory");
         sys_exit(99);
     }
     int status = -1;
