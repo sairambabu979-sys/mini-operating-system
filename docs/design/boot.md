@@ -74,8 +74,8 @@ the kernel must not touch it, and halt.
 | `0x06000-0x07BFF` | stack (grows down from `0x7C00`) |
 | `0x07C00-0x07DFF` | stage 1 |
 | `0x07E00-0x0FBFF` | stage 2 |
-| `0x10000-0x17FFF` | disk bounce buffer (64 KiB-aligned, never crosses a DMA boundary) |
-| `0x100000-` | kernel segments, at their ELF `p_paddr` |
+| `0x10000-0x17FFF` | disk bounce buffer (64 KiB-aligned, never crosses a DMA boundary); stage 2 reuses `0x10000-0x11FFF` for boot page tables / the first-2 MiB split PT after disk reads |
+| `0x100000-` | kernel segments, at `p_paddr + slide` (2 MiB-aligned physical KASLR slide; `slide == 0` means the linked address) |
 | `0x1000000-` | staging area: the raw kernel ELF, then the initrd, page-aligned right after it (all checked against E820 before use, and to end below 4 GiB) |
 
 ## Sequence
@@ -87,8 +87,8 @@ the kernel must not touch it, and halt.
 | `3` | A20 enabled: BIOS `2401h` → 8042 output port → port `0x92`, each verified by a wraparound test. A first test skips all three when A20 is already on. |
 | `4` | E820 map collected (20- and 24-byte replies, the ACPI 3.0 "enabled" attribute ignored, zero-length entries dropped); staging area verified as usable RAM. |
 | `5` | CPU checked for long mode; kernel and initrd read in 32 KiB chunks and copied above 1 MiB through **unreal mode** (re-entered after every BIOS call, since a BIOS may reload segment registers). The initrd stays where it was staged, and `boot_info.initrd_phys` and `initrd_size` say where. |
-| `6` | Page tables built; PICs masked, NMI disabled, null IDT loaded; **real mode → long mode in one step** (`CR4.PAE`, `EFER.LME`, then `CR0.PE`+`CR0.PG` together). |
-| `7` | ELF validated (class, endianness, type, machine, header sizes, entry in the higher half). Each `PT_LOAD` is bounds-checked against the file and the staging area, copied, and its `.bss` tail zeroed. `boot_info` is published with **magic written last**, then the loader jumps to `e_entry`. |
+| `6` | Page tables built (identity PD plus a separate higher-half PD); PICs masked, NMI disabled, null IDT loaded; **real mode → long mode in one step** (`CR4.PAE`, `EFER.LME`, then `CR0.PE`+`CR0.PG` together). |
+| `7` | ELF validated (class, endianness, type, machine, header sizes, entry in the higher half). PT_LOAD extent is bounds-checked, a 2 MiB-aligned physical KASLR slide is chosen (RDTSC), segments are copied to `p_paddr + slide` and their `.bss` tails zeroed, the higher-half PD is patched for the slide (splitting the 0-2 MiB page when needed), `boot_info.kernel_phys_*` records the slid range, and the loader publishes **magic last** then jumps to `e_entry`. |
 
 Errors print `!` and a letter, then halt. Each letter is listed at the top of
 `stage2.asm`. The null IDT is deliberate: any interrupt before the kernel
@@ -239,7 +239,9 @@ the specification it uses, with `static_assert`ed table offsets. The
 Microsoft x64 ABI is LLP64 (`long` is 32 bits), so every 64-bit value is
 printed with `%ll`.
 
-**Real-hardware caveats.** Firmware may occupy physical 1 MiB; the
-loader then fails cleanly, because the kernel is not physically
-relocatable. Firmware using 5-level paging (LA57) is refused. No test
-reaches either.
+**Real-hardware caveats.** The loader randomizes the kernel's physical load
+address (2 MiB-aligned slide, first 1 GiB window) and falls back to the linked
+address if a slid range cannot be claimed; it can still fail cleanly if no
+suitable range is available. Firmware using 5-level paging (LA57) is refused.
+The kernel virtual base is still fixed (no virtual KASLR/PIE). No test reaches
+the no-suitable-range or LA57 paths on real hardware.

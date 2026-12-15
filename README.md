@@ -377,10 +377,12 @@ These are deliberate scope cuts and known gaps (see [`docs/PLAN.md`](docs/PLAN.m
   come from a 32-page pool in the kernel image, before any allocator exists.
   With 1 GiB pages that covers all 512 GiB; on a CPU without them it runs
   out at about 24 GiB, and the boot panics saying so.
-- **Not physically relocatable.** Both loaders place the kernel at 1 MiB.
-  KASLR for the kernel image remains open (stretch goal 7). The UEFI loader
-  asks the firmware for that range and fails cleanly if it is taken, which
-  some real firmware may do.
+- **Physical KASLR only (no virtual KASLR).** Both loaders pick a 2 MiB-aligned
+  physical slide (RDTSC-seeded) and map the fixed higher-half kernel VAs to the
+  slid physical pages; the kernel stays `ET_EXEC` at `KERNEL_VMA` (see ADR 0010).
+  Virtual-base randomization would require a relocatable/PIE kernel. The UEFI
+  loader claims the chosen range and falls back to the linked address if it
+  cannot be claimed.
 - **x2APIC tested only partly, and only with QEMU 9.** If the firmware hands
   over in x2APIC mode, the kernel stays in it (firmware may lock it on) and
   drives the local APIC through MSRs. That MSR path, apart from reading the

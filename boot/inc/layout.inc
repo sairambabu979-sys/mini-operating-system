@@ -31,6 +31,8 @@
 %define BOOT_PDPT_LO        0x3000
 %define BOOT_PDPT_HI        0x4000
 %define BOOT_PD             0x5000
+%define BOOT_PD_HI          0x10000     ; higher-half PD, reuses bounce buffer after disk reads
+%define BOOT_PT_SPLIT       0x11000     ; 4 KiB PT for split 0-2 MiB page (after disk reads)
 
 %define BOUNCE_SEG          0x1000      ; 0x1000:0000 = 0x10000
 %define BOUNCE_BUF          0x10000

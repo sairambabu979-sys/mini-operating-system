@@ -66,7 +66,7 @@ def main() -> int:
     checks = {
         "tasks lists the boot task as current": r"\*\s+1\s+RUNNING\s+kmain",
         "tasks lists the idle task": r"\s0\s+RUNNABLE\s+idle",
-        "kernel text maps R-X, global": r"-> phys 0x1[0-9a-f]+ \(R S X G, 4 KiB page\)",
+        "kernel text maps R-X, global": r"-> phys 0x[0-9a-f]+ \(R S X G, 4 KiB page\)",
         "kernel data maps RW, NX": r"-> phys 0x[0-9a-f]+ \(W S NX G, 4 KiB page\)",
         "identity map is gone": r"va 0x0000000000001000[\s\S]*?not present",
     }
