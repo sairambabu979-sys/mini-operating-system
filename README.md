@@ -33,7 +33,7 @@ hpet: 100.000000 MHz, 64-bit counter, 3 comparators, at 0xfed00000
 [    0.000] time: tick: local APIC timer at 1000 Hz (1000004 ns/tick); TSC 2100.897 MHz; calibrated against the HPET
 [    0.000] sched: MLFQ, 3 levels (2/5/10 ms slices), boost every 1000 ms, 16 KiB kernel stacks
 [    0.001] smp: 1 of 1 CPU(s) online
-minios 1.9.0 (x86_64, debug build)
+minios 1.10.0 (x86_64, debug build)
 [    1.234] init: pid 3, starting 11 programs
 hello: hello from ring 3, pid 4
 faulter: writing to address 0
