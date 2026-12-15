@@ -235,11 +235,16 @@ __noreturn void kmain(u64 boot_info_phys)
     gdt_init(NULL);
     idt_init();
     nmi_enable();
-    run_selftest(boot_info->cmdline);
 
     cpu_detect_features();
     mm_init(boot_info);
     initrd_init(boot_info);
+
+    /*
+     * The #PF panic selftest runs after the kernel's page tables are
+     * active, so its output can include the page-table walk.
+     */
+    run_selftest(boot_info->cmdline);
 
     screen_init(boot_info); /* replays everything logged so far */
     acpi_init(boot_info);

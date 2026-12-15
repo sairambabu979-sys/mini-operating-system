@@ -30,12 +30,11 @@ ioapic: I/O APIC 0 at 0xfec00000: version 0x20, GSIs 0-23
 lapic: id 0, version 0x14, 6 LVT entries, at 0xfee00000
 irq: using the local APIC and 24 I/O APIC pin(s)
 hpet: 100.000000 MHz, 64-bit counter, 3 comparators, at 0xfed00000
-time: tick: local APIC timer at 1000 Hz (1000004 ns/tick); TSC 2100.897 MHz; calibrated against the HPET
-sched: MLFQ, 3 levels (2/5/10 ms slices), boost every 1000 ms, 16 KiB kernel stacks
-smp: 1 of 1 CPU(s) online
+[    0.000] time: tick: local APIC timer at 1000 Hz (1000004 ns/tick); TSC 2100.897 MHz; calibrated against the HPET
+[    0.000] sched: MLFQ, 3 levels (2/5/10 ms slices), boost every 1000 ms, 16 KiB kernel stacks
+[    0.001] smp: 1 of 1 CPU(s) online
 minios 1.9.0 (x86_64, debug build)
-...
-init: pid 3, starting 11 programs
+[    1.234] init: pid 3, starting 11 programs
 hello: hello from ring 3, pid 4
 faulter: writing to address 0
 WARNING: proc: faulter[11]: killed by #PF page fault at 0x400020 (address 0, error 0x6)
@@ -333,7 +332,7 @@ These are deliberate scope cuts and known gaps (see [`docs/PLAN.md`](docs/PLAN.m
   subdirectories, 32 files, 1 MiB). There is no current directory (paths
   are absolute), no `lseek`, `rename` or `mkdir`, and no disk driver to
   load anything else. Programs start by name from `/bin`; there is
-  `spawn`, but no `fork`/`exec`.
+  `spawn`, and `fork()` and `exec()`.
 - **No signals, and no IPC but pipes.** Processes talk through pipes and
   exit statuses only; a write to a pipe with no reader is `-EPIPE`, not a
   signal, and nothing can interrupt a process blocked on one.
@@ -378,9 +377,10 @@ These are deliberate scope cuts and known gaps (see [`docs/PLAN.md`](docs/PLAN.m
   come from a 32-page pool in the kernel image, before any allocator exists.
   With 1 GiB pages that covers all 512 GiB; on a CPU without them it runs
   out at about 24 GiB, and the boot panics saying so.
-- **Not physically relocatable.** Both loaders place the kernel at 1 MiB. The
-  UEFI loader asks the firmware for that range and fails cleanly if it is
-  taken, which some real firmware may do.
+- **Not physically relocatable.** Both loaders place the kernel at 1 MiB.
+  KASLR for the kernel image remains open (stretch goal 7). The UEFI loader
+  asks the firmware for that range and fails cleanly if it is taken, which
+  some real firmware may do.
 - **x2APIC tested only partly, and only with QEMU 9.** If the firmware hands
   over in x2APIC mode, the kernel stays in it (firmware may lock it on) and
   drives the local APIC through MSRs. That MSR path, apart from reading the
@@ -401,6 +401,7 @@ These are deliberate scope cuts and known gaps (see [`docs/PLAN.md`](docs/PLAN.m
 
 - [`docs/PLAN.md`](docs/PLAN.md): architecture, decisions, milestones, risks, and how the build differed from the plan
 - [`docs/releases/`](docs/releases/): release notes, which are also the annotated tag messages
+- [`docs/adr/`](docs/adr/): the architecture decision records
 - [`docs/design/boot.md`](docs/design/boot.md): BIOS and UEFI boot paths, memory layout, the initrd, debugging
 - [`docs/design/traps.md`](docs/design/traps.md): GDT/TSS/IDT, exception policy, panic, sanitizers, legacy IRQs, locks
 - [`docs/design/interrupts.md`](docs/design/interrupts.md): ACPI discovery, local APIC, I/O APIC, HPET, calibration

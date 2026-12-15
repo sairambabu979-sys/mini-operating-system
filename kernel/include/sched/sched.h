@@ -24,6 +24,7 @@
 #define MINIOS_SCHED_SCHED_H
 
 #include <compiler.h>
+#include <core/preempt.h>
 #include <lib/list.h>
 #include <types.h>
 #include <uapi/syscall.h>
@@ -186,6 +187,7 @@ void sched_finish_wait(struct wait_queue *wq);
             sched_prepare_wait(wq);                                                                \
             if (cond)                                                                              \
                 break;                                                                             \
+            might_sleep();                                                                         \
             schedule();                                                                            \
         }                                                                                          \
         sched_finish_wait(wq);                                                                     \

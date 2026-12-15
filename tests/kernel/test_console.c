@@ -9,8 +9,10 @@
 #include <arch/msr.h>
 #include <arch/paging.h>
 #include <core/boot.h>
+#include <core/klog.h>
 #include <core/ktest.h>
 #include <core/printk.h>
+#include <core/time.h>
 #include <drivers/screen.h>
 #include <lib/cmdline.h>
 #include <lib/font8x8.h>
@@ -35,6 +37,59 @@ KTEST(console_log_keeps_recent_output)
     kprintf("console-log-probe-%d\n", 4242);
     KEXPECT(log_tail_contains("console-log-probe-4242\n"));
     KEXPECT(!log_tail_contains("console-log-probe-4243"));
+}
+
+/* "[ 1234.567] ": seconds since boot, three digits of milliseconds. */
+static bool parse_klog_time(const char *s, u64 *ms)
+{
+    u64 secs = 0, frac = 0;
+
+    if (*s++ != '[')
+        return false;
+    while (*s == ' ')
+        s++;
+    if (*s < '0' || *s > '9')
+        return false;
+    while (*s >= '0' && *s <= '9')
+        secs = secs * 10 + (u64)(*s++ - '0');
+    if (*s++ != '.')
+        return false;
+    for (int i = 0; i < 3; i++) {
+        if (*s < '0' || *s > '9')
+            return false;
+        frac = frac * 10 + (u64)(*s++ - '0');
+    }
+    if (strncmp(s, "] ", 2) != 0)
+        return false;
+    *ms = secs * 1000 + frac;
+    return true;
+}
+
+KTEST(klog_prefixes_messages_with_the_tick_time)
+{
+    static char tail[512];
+    const char *probe = "klog-time-probe\n";
+    enum log_level old = klog_get_level();
+    usize n = 0, at = 0;
+    u64 ms = 0;
+
+    klog_set_level(LOG_INFO);
+    klog(LOG_INFO, "%s", probe);
+    klog_set_level(old);
+    n = console_log_read(tail, sizeof(tail) - 1);
+    tail[n] = '\0';
+    for (; at + strlen(probe) <= n; at++)
+        if (memcmp(tail + at, probe, strlen(probe)) == 0)
+            break;
+    KEXPECT(at + strlen(probe) <= n);
+    while (at > 0 && tail[at - 1] != '\n')
+        at--;
+    KEXPECT(parse_klog_time(tail + at, &ms));
+    KEXPECT(ms > 0); /* the boot took longer than a tick */
+    u64 now = time_ticks() * 1000 / TIMER_HZ;
+
+    KEXPECT(ms <= now + 100);
+    KEXPECT(now <= ms + 5000);
 }
 
 KTEST(screen_console_matches_the_loader)

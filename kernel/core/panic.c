@@ -17,6 +17,7 @@
 #include <core/printk.h>
 #include <drivers/qemu.h>
 #include <lib/printf.h>
+#include <mm/vmm.h>
 #include <sched/sched.h>
 
 #define BACKTRACE_MAX_DEPTH 32
@@ -98,6 +99,36 @@ static void print_control_registers(void)
             (unsigned long long)rdmsr(MSR_EFER));
 }
 
+static void print_page_table_walk(u64 va)
+{
+    static const char *const names[] = {"PML4", "PDPT", "PD", "PT"};
+    static const unsigned shifts[] = {39, 30, 21, 12};
+    struct vmm_walk w;
+
+    if (!vmm_walk_current(va, &w)) {
+        kprintf("page-table walk: the kernel's page tables are not active yet\n");
+        return;
+    }
+    kprintf("page-table walk for %#llx:\n", (unsigned long long)va);
+    for (int i = 0; i < w.levels; i++) {
+        u64 entry = w.level[i].entry;
+
+        if (!(entry & PTE_PRESENT)) {
+            kprintf("  %s[%u] not present\n", names[i], (unsigned)((va >> shifts[i]) & 0x1FF));
+            return;
+        }
+        if (w.complete && i == w.levels - 1) {
+            kprintf("  %s[%u] %#llx -> %s page %#llx%s\n", names[i],
+                    (unsigned)((va >> shifts[i]) & 0x1FF), (unsigned long long)entry,
+                    w.huge ? (i == 1 ? "1 GiB" : "2 MiB") : "4 KiB", (unsigned long long)w.phys,
+                    (entry & PTE_WRITE) ? " (writable)" : "");
+            return;
+        }
+        kprintf("  %s[%u] %#llx -> table %#llx\n", names[i], (unsigned)((va >> shifts[i]) & 0x1FF),
+                (unsigned long long)entry, (unsigned long long)(entry & PTE_ADDR));
+    }
+}
+
 static void print_page_fault_decode(u64 err)
 {
     kprintf("page fault: %s %s in %s mode%s%s\n",
@@ -107,6 +138,7 @@ static void print_page_fault_decode(u64 err)
             (err & PF_PRESENT) ? "violated page protection" : "hit a non-present page",
             (err & PF_USER) ? "user" : "kernel", (err & PF_RSVD) ? ", reserved bit set" : "",
             (err & PF_PK) ? ", protection key" : "");
+    print_page_table_walk(read_cr2());
 }
 
 static void print_frame(const struct trap_frame *f)

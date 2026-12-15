@@ -65,6 +65,29 @@ __must_check int vmm_unmap_page(struct address_space *as, uptr va, u64 *pa);
 bool vmm_translate(const struct address_space *as, uptr va, u64 *pa, u64 *pte);
 
 /*
+ * The same walk, for diagnostics: no address space argument, and no failure
+ * on a hole. It reads the active CR3, so a panic can report why va faulted
+ * even when the faulting task's space is not the kernel's. `levels` counts
+ * the entries reached (1-4); `complete` is true if one is a leaf, whose
+ * frame is in phys (huge pages included). False before the kernel's page
+ * tables are active.
+ */
+struct vmm_walk_level {
+    u64 entry;
+    u64 table_phys;
+};
+
+struct vmm_walk {
+    int levels;
+    bool complete;
+    bool huge;
+    u64 phys;
+    struct vmm_walk_level level[4]; /* PML4, PDPT, PD, PT */
+};
+
+bool vmm_walk_current(uptr va, struct vmm_walk *out);
+
+/*
  * User address spaces: a fresh PML4 whose kernel half (entries 256-511) is
  * a copy of the kernel's. Since those entries are frozen, the copy never
  * goes stale.

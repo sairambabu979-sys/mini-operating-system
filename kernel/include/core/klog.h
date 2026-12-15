@@ -28,6 +28,14 @@ enum log_level {
 #endif
 
 void klog(enum log_level level, const char *fmt, ...) __printf(2, 3);
+
+/*
+ * Starts prefixing messages with the time since boot (seconds.milliseconds).
+ * time_init() calls this once the tick is running; before that, messages
+ * carry no time, as there is none.
+ */
+void klog_start_time(void);
+enum log_level klog_get_level(void);
 void klog_set_level(enum log_level level);
 
 /* Parses "err", "warn", "info" or "debug". Returns false if unrecognized. */

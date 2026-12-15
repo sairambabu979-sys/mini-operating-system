@@ -49,6 +49,13 @@ void preempt_check_resched(void);
 /* Re-enables preemption; reschedules now if the timer asked for it. */
 void preempt_enable(void);
 
+/*
+ * Asserts that the caller may block: task context, preemption enabled,
+ * interrupts on. Debug builds panic otherwise; release builds do nothing.
+ * Call it at the top of anything that schedules the caller away.
+ */
+void might_sleep(void);
+
 /* Like preempt_enable(), but never reschedules (used while switching). */
 static __always_inline void preempt_enable_no_resched(void)
 {

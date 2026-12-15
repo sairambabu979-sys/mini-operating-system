@@ -102,6 +102,8 @@ no allocation, interrupts off, and a recursion guard. A panic prints:
 ```
 exception 14 (#PF page fault), error code 0x2, from kernel mode
 page fault: write hit a non-present page in kernel mode
+page-table walk for 0x80000000:
+  PML4[0] not present
 RIP/RSP/RFLAGS, all GPRs, CR0 CR2 CR3 CR4 EFER
 backtrace:
   #0  0xffffffff801xxxxx selftest_page_fault+0x9

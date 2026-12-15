@@ -21,6 +21,18 @@ void preempt_enable(void)
     preempt_check_resched();
 }
 
+void might_sleep(void)
+{
+#ifdef CONFIG_DEBUG
+    if (in_irq())
+        panic("might_sleep() from an IRQ handler");
+    if (preempt_count() != 0)
+        panic("might_sleep() while atomic (preempt_count %u)", preempt_count());
+    if (!arch_irqs_enabled())
+        panic("might_sleep() with interrupts disabled");
+#endif
+}
+
 static u64 spin_timeout_ms = SPINLOCK_TIMEOUT_MS;
 
 static __noreturn void spinlock_recursion(const struct spinlock *lock)
