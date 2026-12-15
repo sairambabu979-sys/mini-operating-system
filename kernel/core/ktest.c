@@ -10,6 +10,7 @@
 #include <core/printk.h>
 #include <core/spinlock.h>
 #include <lib/printf.h>
+#include <sched/sched.h>
 #include <version.h>
 
 extern const struct ktest __ktest_start[], __ktest_end[];
@@ -73,6 +74,8 @@ int ktest_run_all(void)
     int failed = 0, skipped = 0;
 
     first_failure[0] = '\0';
+    /* Written for one CPU: the suite runs on CPU 0, and so do the tasks it creates. */
+    task_pin(task_current(), 0);
     kprintf("TAP version 13\n1..%d\n", total);
     for (int i = 0; i < total; i++) {
         const struct ktest *t = &__ktest_start[i];

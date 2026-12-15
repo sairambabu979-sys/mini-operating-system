@@ -1,6 +1,6 @@
 # SMP (design)
 
-**Status: parts 1 to 3 and the first half of part 4 built; the rest proposed.** This is stretch goal 3 in
+**Status: parts 1 to 4 built; part 5 proposed.** This is stretch goal 3 in
 [PLAN.md](../PLAN.md#stretch-goals-post-v10-in-priority-order): starting
 the other CPUs, real spinlocks, and a scheduler that uses every CPU. When
 it is built, each section moves into the design document it changes
@@ -347,9 +347,23 @@ Each part is one PR that leaves the suite green.
      start on their idle task's stack but still run no task. Tests: each
      CPU runs its own task, which knows where it runs; a trap expectation
      catches only its own task's trap.
-   - **4b: the other CPUs run tasks.** Wakeup placement, reschedule IPIs
-     and pinning. The whole suite passes under `-smp 1`, `2` and `4`.
-     Tests:
+   - **4b (built): the other CPUs run tasks.** Each CPU's idle loop is the
+     scheduler's, and its tick charges its own task. A task that becomes
+     runnable goes to an idle CPU it may run on, or, for a wakeup or a
+     boost, preempts the lowest-ranked running task if it outranks it;
+     another CPU learns of it by a reschedule IPI (`0xFA`), and a CPU
+     already sent one is passed over until it acts. `schedule()` panics if
+     it would switch to a task running on another CPU. `task_pin()` lets
+     one CPU run a task, and a new task starts pinned as its creator is:
+     the kernel tests pin themselves to CPU 0, so the suite keeps the
+     one-CPU properties its tests were written for (`preempt_disable()`
+     stopping every other thread, say), and the SMP tests unpin the
+     threads they make. The design meant to audit those tests one by one;
+     inheriting the pin keeps them all as they are. Only the boot CPU
+     draws the screen, as only it takes device interrupts: a print there
+     has drawn by the time it returns, which the console tests rely on.
+     The whole suite passes under `-smp 1`, `2` and `4`, and the init demo
+     under `-smp 2` and `4`. Tests:
    - four spinners on four CPUs each get nearly a whole CPU;
    - no task ever runs on two CPUs at once;
    - a sleeper woken across CPUs runs within a tick;
@@ -364,7 +378,7 @@ Each part is one PR that leaves the suite green.
 `make test` runs the in-kernel suite again under QEMU `-smp 2` and
 `-smp 4` (BIOS), `-smp 2` (UEFI) and `-smp 4` with `cpus=2`, and `make
 test-x2apic` runs it under `-smp 2` too, where each started CPU switches
-itself to x2APIC mode. On one CPU the four tests that need another skip.
+itself to x2APIC mode. On one CPU the seven tests that need another skip.
 CI's `kvm` job runs all of it with real parallelism (GitHub's runners have
 four CPUs). The init demo joins the `-smp` runs in part 4, once tasks run
 on every CPU. Under TCG, QEMU runs the

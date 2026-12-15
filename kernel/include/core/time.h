@@ -33,8 +33,8 @@ u64 lapic_timer_hz(void);
 
 /*
  * Starts the tick on a CPU smp.c started, at the boot CPU's calibration.
- * Every CPU counts its own ticks (struct percpu); only the boot CPU's
- * advance time_ticks() and run the tick hook.
+ * Every CPU counts its own ticks (struct percpu) and runs the tick hook;
+ * only the boot CPU's advance time_ticks().
  */
 void time_start_ap_tick(void);
 

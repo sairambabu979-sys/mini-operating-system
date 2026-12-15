@@ -36,6 +36,9 @@ u32 smp_cpus(void);
 /* The local APIC ID of an online CPU. */
 u32 smp_apic_id(u32 cpu);
 
+/* Has another online CPU reschedule, at its interrupt's exit (the scheduler's wakeups). */
+void smp_send_reschedule(u32 cpu);
+
 /*
  * Runs fn(arg) on `cpu`, from an IPI's handler there, and returns once it
  * has. fn runs with interrupts off, on this CPU too. One caller at a time:

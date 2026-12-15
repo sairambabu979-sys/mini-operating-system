@@ -30,6 +30,7 @@
 #include <arch/irqflags.h>
 #include <arch/percpu.h>
 #include <arch/segments.h>
+#include <arch/smp.h>
 #include <core/boot.h>
 #include <core/irq.h>
 #include <core/klog.h>
@@ -75,7 +76,8 @@ static int next_pid = 2; /* 0: idle, 1: the boot task (kmain) */
 static bool running;
 static u64 context_switches;
 static u32 ntasks;
-static u32 nallocated = 1; /* the boot task; atomic, as task_free runs unlocked */
+static u32 nallocated = 1;   /* the boot task; atomic, as task_free runs unlocked */
+static bool kicked[CPU_MAX]; /* sent a reschedule it has not acted on yet */
 
 /* Then every kernel stack reuses a freed range: no fresh VA, no new page tables. */
 static_assert(TASK_MAX + VMALLOC_QUARANTINE <= VMALLOC_REUSE_SLOTS, "vmalloc reuse ring too small");
@@ -123,33 +125,80 @@ static void enqueue(struct task *t)
     t->on_rq = true;
 }
 
-/* The first task of the highest level that has one. */
-static struct task *dequeue(void)
+static bool may_run(const struct task *t, u32 cpu)
 {
-    for (unsigned level = 0; level < SCHED_LEVELS; level++) {
-        if (list_empty(&run_queue[level]))
-            continue;
-        struct task *t = list_first_entry(&run_queue[level], struct task, run_link);
+    return t->pinned == TASK_ANY_CPU || t->pinned == cpu;
+}
 
-        list_remove(&t->run_link);
-        t->on_rq = false;
-        return t;
-    }
+/* The first task this CPU may run, of the highest level that has one; taken off if `take`. */
+static struct task *first_here(bool take)
+{
+    u32 me = this_cpu_id();
+
+    for (unsigned level = 0; level < SCHED_LEVELS; level++)
+        list_for_each(it, &run_queue[level])
+        {
+            struct task *t = list_entry(it, struct task, run_link);
+
+            if (!may_run(t, me))
+                continue;
+            if (take) {
+                list_remove(&t->run_link);
+                t->on_rq = false;
+            }
+            return t;
+        }
     return NULL;
 }
 
-static bool any_queued(void)
+static struct task *dequeue(void)
 {
-    for (unsigned level = 0; level < SCHED_LEVELS; level++)
-        if (!list_empty(&run_queue[level]))
-            return true;
-    return false;
+    return first_here(true);
 }
 
 static void make_runnable(struct task *t)
 {
     t->state = TASK_RUNNABLE;
     enqueue(t);
+}
+
+/* Has `cpu` reschedule: this one at once, another through an IPI. */
+static void kick(u32 cpu)
+{
+    kicked[cpu] = true;
+    if (cpu == this_cpu_id())
+        set_need_resched(true);
+    else
+        smp_send_reschedule(cpu);
+}
+
+/*
+ * Picks a CPU for a task that just became runnable: an idle one it may
+ * run on, not already sent a reschedule; else, if it `preempts` (a wakeup,
+ * a boost), the one running the lowest-ranked task, if that ranks below
+ * it. Otherwise the task waits its turn. MLFQ's rule 4, for N CPUs.
+ */
+static void place_locked(struct task *t, bool preempts)
+{
+    u32 victim = TASK_ANY_CPU;
+    u8 lowest = t->level;
+
+    for (u32 cpu = 0; cpu < smp_cpus(); cpu++) {
+        const struct task *cur = cpus[cpu].current;
+
+        if (!may_run(t, cpu) || kicked[cpu])
+            continue;
+        if (cur->idle) {
+            kick(cpu);
+            return;
+        }
+        if (preempts && cur->level > lowest) {
+            lowest = cur->level;
+            victim = cpu;
+        }
+    }
+    if (victim != TASK_ANY_CPU)
+        kick(victim);
 }
 
 static void wake_locked(struct task *t)
@@ -183,10 +232,7 @@ static void wake_locked(struct task *t)
      * exit, or at the next preemption point if a task woke it. A task at
      * the same level waits its turn.
      */
-    struct task *cur = task_current();
-
-    if (cur->idle || t->level < cur->level)
-        set_need_resched(true);
+    place_locked(t, true);
 }
 
 static void wake_queue_locked(struct wait_queue *wq, bool all)
@@ -247,6 +293,7 @@ static void task_init_common(struct task *t, const char *name)
     list_init(&t->all_link);
     wait_queue_init(&t->child_exit);
     t->running_on = TASK_NOT_RUNNING;
+    t->pinned = TASK_ANY_CPU;
 }
 
 struct task *sched_task_alloc(int (*fn)(void *), void *arg, const char *name, int *err)
@@ -294,8 +341,27 @@ void sched_admit(struct task *t, unsigned flags)
     ntasks++;
     t->level = top_level; /* new tasks start at the top */
     t->time_slice = slice_ticks[t->level];
+    t->pinned = task_current()->pinned;
     make_runnable(t);
+    place_locked(t, false); /* an idle CPU takes it; it preempts no one */
     unlock_sched(irq);
+}
+
+void task_pin(struct task *t, u32 cpu)
+{
+    irqflags_t flags;
+
+    BUG_ON(cpu != TASK_ANY_CPU && cpu >= smp_cpus());
+    lock_sched(&flags);
+    t->pinned = cpu;
+    if (t->on_rq)
+        place_locked(t, false);
+
+    bool move = t == task_current() && !may_run(t, t->running_on);
+
+    unlock_sched(flags);
+    if (move)
+        schedule(); /* queued, it goes to a CPU it may run on */
 }
 
 struct task *kthread_create(int (*fn)(void *), void *arg, const char *name, unsigned flags)
@@ -373,6 +439,7 @@ static void __schedule(bool preempted)
 
     lock_sched(&flags);
     set_need_resched(false);
+    kicked[this_cpu_id()] = false;
 
     u64 now = rdtsc();
     bool used = !prev->idle && charge(prev, now); /* before queueing: it may move down */
@@ -392,11 +459,15 @@ static void __schedule(bool preempted)
     } else if (prev->state == TASK_RUNNABLE) {
         enqueue(prev); /* woken between preparing to wait and getting here */
     }
+    if (prev->on_rq)
+        place_locked(prev, false); /* an idle CPU may take it at once */
 
     struct task *next = dequeue();
 
     if (!next)
         next = this_idle();
+    /* Every task runs on one CPU at a time: a queued one runs on none. */
+    BUG_ON(next != prev && next->running_on != TASK_NOT_RUNNING);
     next->state = TASK_RUNNING;
     next->ran_since = now;
     next->ran_lately = true;
@@ -450,8 +521,6 @@ void sched_yield(void)
  */
 static void boost_locked(u64 now)
 {
-    bool lifted_queued = false;
-
     list_for_each(it, &all_tasks)
     {
         struct task *t = list_entry(it, struct task, all_link);
@@ -469,25 +538,28 @@ static void boost_locked(u64 now)
         if (t->on_rq) {
             list_remove(&t->run_link);
             list_push_back(&run_queue[0], &t->run_link);
-            lifted_queued = true;
+            place_locked(t, true);
         }
     }
-    if (lifted_queued && !task_current()->idle && task_current()->level > 0)
-        set_need_resched(true);
     last_boost_tick = now;
     boost_requested = false;
 }
 
-/* Timer tick, in IRQ context (interrupts off). */
+/*
+ * Timer tick, in IRQ context (interrupts off), on every CPU: each charges
+ * its own task. Only the boot CPU's wakes sleepers and boosts, as only it
+ * advances time_ticks().
+ */
 static void sched_tick(void)
 {
     u64 now = time_ticks();
     struct task *cur = task_current();
+    bool boot = this_cpu_id() == 0;
 
     spin_lock_raw(&sched_lock);
     cur->runtime_ticks++;
 
-    while (!list_empty(&sleep_list)) {
+    while (boot && !list_empty(&sleep_list)) {
         struct task *t = list_first_entry(&sleep_list, struct task, wait_link);
 
         if (t->wake_tick > now)
@@ -496,14 +568,14 @@ static void sched_tick(void)
     }
 
     if (cur->idle) {
-        if (any_queued())
-            set_need_resched(true);
+        if (first_here(false))
+            set_need_resched(true); /* a wakeup's IPI went elsewhere, or was missed */
     } else if (cur->time_slice > 0) {
         cur->time_slice--;
         if (cur->time_slice == 0)
             set_need_resched(true);
     }
-    if (top_level == 0 && (boost_requested || now - last_boost_tick >= SCHED_BOOST_TICKS))
+    if (boot && top_level == 0 && (boost_requested || now - last_boost_tick >= SCHED_BOOST_TICKS))
         boost_locked(now);
     spin_unlock_raw(&sched_lock);
 }
@@ -715,16 +787,20 @@ int task_wait(int pid, int *status)
 
 /* --- init ------------------------------------------------------------------- */
 
-static int idle_main(void *arg)
+__noreturn void sched_idle_run(void)
 {
-    (void)arg;
     /* sti; hlt is atomic with respect to interrupts: no wakeup is missed. */
     for (;;) {
         cpu_irq_enable();
         console_drain(); /* output logged with interrupts off reaches the screen */
         __asm__ volatile("sti; hlt" ::: "memory");
     }
-    return 0;
+}
+
+static int idle_main(void *arg)
+{
+    (void)arg;
+    sched_idle_run();
 }
 
 void sched_init(void)

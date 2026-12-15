@@ -23,6 +23,8 @@
 #include <core/spinlock.h>
 #include <core/time.h>
 #include <lib/cmdline.h>
+#include <mm/kmalloc.h>
+#include <mm/pmm.h>
 #include <mm/vmalloc.h>
 #include <mm/vmm.h>
 #include <sched/sched.h>
@@ -357,4 +359,193 @@ KTEST(smp_trap_expectation_catches_only_its_own_task)
     KEXPECT(!probe_read_u64(VMALLOC_BASE, &v));
     KEXPECT(e.hit);
     trap_expect_clear();
+}
+
+#define SPIN_TICKS 200ull
+
+static volatile bool spin_stop;
+
+static int spin_until_stopped(void *arg)
+{
+    (void)arg;
+    while (!spin_stop)
+        cpu_pause();
+    return 0;
+}
+
+/*
+ * As many CPU-bound threads as CPUs, on any CPU: each gets nearly a whole
+ * CPU, as each idle CPU takes the next queued task.
+ */
+KTEST(smp_spinners_each_get_nearly_a_whole_cpu)
+{
+    u32 n = smp_cpus(), made = 0;
+    struct task *ts[CPU_MAX];
+
+    if (n < 2)
+        KTEST_SKIP("one CPU");
+    spin_stop = false;
+    for (; made < n; made++) {
+        ts[made] = kthread_create(spin_until_stopped, NULL, "spinner", 0);
+        if (!ts[made])
+            break;
+        task_pin(ts[made], TASK_ANY_CPU);
+    }
+    KEXPECT_EQ(made, n);
+    sleep_ms(SPIN_TICKS);
+    spin_stop = true;
+    for (u32 i = 0; i < made; i++)
+        KEXPECT(ts[i]->runtime_ticks * 4 >= SPIN_TICKS * 3);
+    while (task_wait(-1, NULL) > 0)
+        ;
+}
+
+static struct wait_queue sleeper_wq = WAIT_QUEUE_INIT(sleeper_wq);
+static volatile bool sleeper_go;
+static volatile u64 sleeper_ran_tick;
+static volatile u32 sleeper_ran_on;
+
+static int cross_cpu_sleeper(void *arg)
+{
+    (void)arg;
+    wait_event(&sleeper_wq, sleeper_go);
+    sleeper_ran_on = this_cpu_id();
+    sleeper_ran_tick = time_ticks();
+    return 0;
+}
+
+/* A task woken from another CPU runs on its own within a tick: the wakeup sends it an IPI. */
+KTEST(smp_a_sleeper_woken_from_another_cpu_runs_within_a_tick)
+{
+    u32 target = smp_cpus() - 1;
+
+    if (smp_cpus() < 2)
+        KTEST_SKIP("one CPU");
+    sleeper_go = false;
+    sleeper_ran_tick = 0;
+
+    struct task *t = kthread_create(cross_cpu_sleeper, NULL, "sleeper", 0);
+
+    KEXPECT(t != NULL);
+    if (!t)
+        return;
+    task_pin(t, target);
+
+    u64 deadline = time_ticks() + 1000;
+
+    while (t->state != TASK_BLOCKED && time_ticks() < deadline)
+        sleep_ms(1);
+    KEXPECT_EQ(t->state, TASK_BLOCKED);
+
+    u64 woken = time_ticks();
+
+    sleeper_go = true;
+    wake_up_one(&sleeper_wq);
+    while (!sleeper_ran_tick && time_ticks() < deadline)
+        cpu_pause();
+    KEXPECT(sleeper_ran_tick != 0 && sleeper_ran_tick <= woken + 1);
+    KEXPECT_EQ(sleeper_ran_on, target);
+    KEXPECT(task_wait(-1, NULL) > 0);
+}
+
+#define PC_ITEMS 2000
+
+static struct wait_queue pc_wq = WAIT_QUEUE_INIT(pc_wq);
+static volatile u32 produced, consumed;
+
+static int pc_producer(void *arg)
+{
+    (void)arg;
+    for (u32 i = 0; i < PC_ITEMS; i++) {
+        __atomic_fetch_add(&produced, 1, __ATOMIC_RELEASE);
+        wake_up_one(&pc_wq);
+        if (i % 8 == 7)
+            sched_yield();
+    }
+    return 0;
+}
+
+static int pc_consumer(void *arg)
+{
+    (void)arg;
+    while (consumed < PC_ITEMS) {
+        wait_event(&pc_wq, __atomic_load_n(&produced, __ATOMIC_ACQUIRE) > consumed);
+        consumed++;
+    }
+    return 0;
+}
+
+/*
+ * A producer on one CPU and a consumer on another, through a wait queue.
+ * A wakeup can find the consumer still running on its CPU, between
+ * preparing to wait and sleeping (running_on): none may be lost, or the
+ * consumer stops short of the last item.
+ */
+KTEST(smp_producer_and_consumer_on_two_cpus_lose_no_wakeup)
+{
+    if (smp_cpus() < 2)
+        KTEST_SKIP("one CPU");
+    produced = 0;
+    consumed = 0;
+
+    struct task *c = kthread_create(pc_consumer, NULL, "consumer", 0);
+    struct task *p = c ? kthread_create(pc_producer, NULL, "producer", 0) : NULL;
+
+    KEXPECT(c != NULL && p != NULL);
+    if (c)
+        task_pin(c, 1);
+    if (p)
+        task_pin(p, smp_cpus() > 2 ? 2 : 0);
+
+    u64 deadline = time_ticks() + 5000;
+
+    while (p && consumed < PC_ITEMS && time_ticks() < deadline)
+        sleep_ms(10);
+    KEXPECT_EQ(consumed, p ? PC_ITEMS : 0);
+    if (consumed < PC_ITEMS) { /* a lost wakeup: let it finish, to reap it */
+        produced = 2 * PC_ITEMS;
+        wake_up_all(&pc_wq);
+    }
+    while (task_wait(-1, NULL) > 0)
+        ;
+}
+
+static int churn_nop(void *arg)
+{
+    (void)arg;
+    return 0;
+}
+
+/*
+ * Threads created and reaped across every CPU give back every frame: they
+ * exit on other CPUs, and their stacks are freed here, after a shootdown.
+ * No task ever ran on two CPUs at once, or schedule() would have panicked.
+ */
+KTEST(smp_thread_churn_across_cpus_returns_all_memory)
+{
+    struct pmm_stats p0 = {0}, p1;
+    struct kmalloc_stats k0 = {0}, k1;
+
+    for (int round = 0; round < 2; round++) {
+        if (round == 1) {
+            pmm_get_stats(&p0);
+            kmalloc_get_stats(&k0);
+        }
+        for (int i = 0; i < 200; i++) {
+            struct task *t = kthread_create(churn_nop, NULL, "churn", 0);
+
+            KEXPECT(t != NULL);
+            if (t)
+                task_pin(t, TASK_ANY_CPU);
+            if (i % 8 == 7)
+                while (task_wait(-1, NULL) > 0)
+                    ;
+        }
+        while (task_wait(-1, NULL) > 0)
+            ;
+    }
+    pmm_get_stats(&p1);
+    kmalloc_get_stats(&k1);
+    KEXPECT_EQ(k1.small_live, k0.small_live);
+    KEXPECT_EQ(p1.free_frames, p0.free_frames);
 }
