@@ -196,7 +196,9 @@ struct sched_stats {
     u32 tasks;     /* in the task tree */
     u32 allocated; /* counted against TASK_MAX: also those being built or freed */
     u32 runnable;
-    u64 last_boost_tick; /* when every task last went back to the top */
+    u64 last_boost_tick;  /* when every task last went back to the top */
+    u64 lock_waits;       /* sched_lock acquisitions that had to wait */
+    u64 lock_wait_cycles; /* and the TSC cycles they waited */
 };
 
 void sched_get_stats(struct sched_stats *out);

@@ -447,7 +447,7 @@ run-uefi: $(UEFI_IMG)
 # Numbers under TCG reflect the emulator too; use QEMU_EXTRA="-enable-kvm -cpu host" for real ones.
 # The second run is round robin (sched=rr), for its wakeup latency.
 bench: $(BENCH_IMG) $(BENCH_RR_IMG)
-	$(Q)$(QEMU) $(subst $(DISK_IMG),$(BENCH_IMG),$(QEMU_FLAGS)) $(QEMU_EXTRA) | grep --line-buffered 'bench:' || true
+	$(Q)$(QEMU) $(subst $(DISK_IMG),$(BENCH_IMG),$(QEMU_FLAGS)) -smp 4 $(QEMU_EXTRA) | grep --line-buffered 'bench:' || true
 	$(Q)$(QEMU) $(subst $(DISK_IMG),$(BENCH_RR_IMG),$(QEMU_FLAGS)) $(QEMU_EXTRA) | grep --line-buffered 'bench: wakeup' || true
 
 run: $(DISK_IMG)
@@ -781,6 +781,9 @@ qemu-test: $(TEST_IMG) $(TEST_NOAPIC_IMG) $(TEST_NOHPET_IMG) $(TEST_QUIET_IMG) $
 	$(Q)$(PYTHON) tests/qemu/run_tests.py --image $(BENCH_IMG) --log-dir $(BUILD)/logs --no-tap \
 	  --expect 'bench: context switch' --expect 'bench: wakeup latency, .*MLFQ\)$$' \
 	  --expect 'bench: syscall round trip' --expect 'user benchmark exit 0'
+	$(Q)$(PYTHON) tests/qemu/run_tests.py --image $(BENCH_IMG) --log-dir $(BUILD)/logs --no-tap \
+	  --log-suffix smp2 --expect 'bench: IPI round trip' --expect 'bench: wakeup latency, across CPUs' \
+	  --expect 'bench: sched_lock under load' --expect 'user benchmark exit 0' -- -smp 2
 
 # The suite in x2APIC mode, the mode recent Intel firmware hands over in.
 # QEMU emulates x2APIC under TCG only from 9.0 (Ubuntu 24.04 ships 8.2),
