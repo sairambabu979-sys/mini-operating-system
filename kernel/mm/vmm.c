@@ -32,7 +32,8 @@ static unsigned early_pt_used;
 static struct address_space kernel_as = {.lock = SPINLOCK_INIT("kernel page tables")};
 static bool active; /* running on our tables: tables reachable via HHDM */
 static bool kernel_half_frozen;
-static u64 pte_global; /* PTE_GLOBAL if the CPU supports it */
+static u64 pte_global;        /* PTE_GLOBAL if the CPU supports it */
+static u64 kernel_phys_slide; /* KASLR: actual kernel phys = linked phys + slide */
 
 struct address_space *vmm_kernel_space(void)
 {
@@ -47,15 +48,16 @@ bool vmm_is_active(void)
 /*
  * Where page-table frames are written. Early-pool tables are kernel-image
  * frames: their direct-map alias is read-only by design, so they are always
- * written through the (writable) .bss mapping instead.
+ * written through the (writable) .bss mapping instead. The image may be
+ * loaded at a KASLR-slid physical address.
  */
 static u64 *table_virt(u64 phys)
 {
-    u64 image_start = (uptr)__kernel_start - KERNEL_VMA;
-    u64 image_end = (uptr)__kernel_end - KERNEL_VMA;
+    u64 image_start = (uptr)__kernel_start - KERNEL_VMA + kernel_phys_slide;
+    u64 image_end = (uptr)__kernel_end - KERNEL_VMA + kernel_phys_slide;
 
     if (phys >= image_start && phys < image_end)
-        return (u64 *)(uptr)(phys + KERNEL_VMA);
+        return (u64 *)(uptr)(phys - kernel_phys_slide + KERNEL_VMA);
     return active ? phys_to_virt(phys) : phys_to_kimage(phys);
 }
 
@@ -66,7 +68,7 @@ static u64 alloc_table(void)
         if (early_pt_used == EARLY_PT_PAGES)
             panic("vmm: early page-table pool exhausted (%u pages)%s", EARLY_PT_PAGES,
                   cpu_features()->page_1g ? "" : ": without 1 GiB pages, about 24 GiB of RAM fit");
-        return (u64)(uptr)early_pt_pool[early_pt_used++] - KERNEL_VMA;
+        return (u64)(uptr)early_pt_pool[early_pt_used++] - KERNEL_VMA + kernel_phys_slide;
     }
     u64 phys = pmm_alloc_page();
 
@@ -498,7 +500,7 @@ static void must(int err, const char *what)
 }
 
 /* Kernel image: one mapping per section class, matching the PT_LOAD segments. */
-static void map_kernel_image(void)
+static void map_kernel_image(const struct boot_info *bi)
 {
     struct {
         const char *name;
@@ -510,12 +512,13 @@ static void map_kernel_image(void)
         {".data/.bss", __data_start, __data_end, VM_WRITE},
     };
 
+    (void)bi;
     for (usize i = 0; i < ARRAY_SIZE(sections); i++) {
         uptr va = (uptr)sections[i].start;
         usize size = (usize)(sections[i].end - sections[i].start);
 
-        must(map_range(&kernel_as, va, va - KERNEL_VMA, size, sections[i].flags | VM_GLOBAL, false,
-                       NULL),
+        must(map_range(&kernel_as, va, va - KERNEL_VMA + kernel_phys_slide, size,
+                       sections[i].flags | VM_GLOBAL, false, NULL),
              sections[i].name);
     }
 }
@@ -571,8 +574,14 @@ void vmm_init(const struct mem_region *regions, usize nregions, const struct boo
         panic("vmm: CPU lacks NX; W^X cannot be enforced");
     pte_global = cpu->pge ? PTE_GLOBAL : 0;
 
+    kernel_phys_slide = bi->kernel_phys_start - ((uptr)__kernel_start - KERNEL_VMA);
+    if (kernel_phys_slide != 0)
+        pr_info("KASLR: kernel phys slide %#llx (phys %#llx-%#llx)\n",
+                (unsigned long long)kernel_phys_slide, (unsigned long long)bi->kernel_phys_start,
+                (unsigned long long)bi->kernel_phys_end);
+
     kernel_as.pml4_phys = alloc_table();
-    map_kernel_image();
+    map_kernel_image(bi);
     map_direct(regions, nregions, bi);
 
     /* NXE before loading tables that use bit 63; WP so ring 0 honors R/O. */

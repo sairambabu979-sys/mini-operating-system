@@ -263,15 +263,25 @@ struct elf64_phdr {
     u64 offset, vaddr, paddr, filesz, memsz, align;
 };
 
+static void kaslr_patch_page_tables(u64 orig_lo, u64 orig_hi, u64 slide);
+
+static inline u64 rdtsc64(void)
+{
+    u32 lo, hi;
+
+    __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
+    return ((u64)hi << 32) | lo;
+}
+
 /*
- * Validates the kernel ELF (the same checks as stage 2), claims its
- * physical range from the firmware, copies its segments and zeroes .bss.
- * Returns the entry point.
+ * Validates the kernel ELF (the same checks as stage 2), claims a
+ * KASLR-slid physical range from the firmware, copies its segments and
+ * zeroes .bss. Returns the entry point.
  */
 static u64 load_kernel(const u8 *file, u64 size, struct boot_info *bi)
 {
     struct elf64_ehdr eh;
-    u64 lo = ~0ull, hi = 0;
+    u64 lo = ~0ull, hi = 0, slide = 0;
 
     if (size < sizeof(eh))
         fail("kernel.elf is truncated\n");
@@ -301,23 +311,50 @@ static u64 load_kernel(const u8 *file, u64 size, struct boot_info *bi)
                 lo = MIN(lo, ph.paddr);
                 hi = MAX(hi, ph.paddr + ph.memsz);
             } else {
-                memcpy((void *)(uptr)ph.paddr, file + ph.offset, ph.filesz);
-                memset((void *)(uptr)(ph.paddr + ph.filesz), 0, ph.memsz - ph.filesz);
+                u64 dst = ph.paddr + slide;
+                memcpy((void *)(uptr)dst, file + ph.offset, ph.filesz);
+                memset((void *)(uptr)(dst + ph.filesz), 0, ph.memsz - ph.filesz);
             }
         }
         if (pass == 0) {
             if (hi == 0)
                 fail("kernel.elf has nothing to load\n");
-            u64 base = lo & ~(PAGE - 1), pages = (hi - base + PAGE - 1) / PAGE;
+            /*
+             * Pick a 2 MiB-aligned physical slide. The kernel VAs stay fixed
+             * (ET_EXEC); the page tables map linked VAs to slid PAs.
+             */
+            u64 max_slide = (IDENTITY_LIMIT - hi) & ~(PAGE_2M - 1);
+            u64 slots = max_slide / PAGE_2M + 1;
+            bool claimed = false;
 
-            /* The kernel is linked to run at this physical range; the firmware must yield it. */
-            if (!claim_pages_at(base, pages))
-                fail("physical %#llx-%#llx (kernel) is in use by the firmware\n",
-                     (unsigned long long)base, (unsigned long long)(base + pages * PAGE));
+            for (u64 tries = 0; tries < slots * 2 && tries < 64; tries++) {
+                u64 candidate = (rdtsc64() % slots) * PAGE_2M;
+                u64 base = ((lo + candidate) & ~(PAGE - 1));
+                u64 pages = ((hi + candidate) - base + PAGE - 1) / PAGE;
+
+                if (claim_pages_at(base, pages)) {
+                    slide = candidate;
+                    claimed = true;
+                    break;
+                }
+            }
+            if (!claimed) {
+                /* Fall back to the linked address. */
+                u64 base = lo & ~(PAGE - 1), pages = (hi - base + PAGE - 1) / PAGE;
+
+                if (!claim_pages_at(base, pages))
+                    fail("physical %#llx-%#llx (kernel) is in use by the firmware\n",
+                         (unsigned long long)base, (unsigned long long)(base + pages * PAGE));
+                slide = 0;
+            }
         }
     }
-    bi->kernel_phys_start = lo;
-    bi->kernel_phys_end = hi;
+    bi->kernel_phys_start = lo + slide;
+    bi->kernel_phys_end = hi + slide;
+    kaslr_patch_page_tables(lo, hi, slide);
+    efi_log("KASLR: kernel phys %#llx-%#llx (slide %#llx)\n",
+            (unsigned long long)bi->kernel_phys_start, (unsigned long long)bi->kernel_phys_end,
+            (unsigned long long)slide);
     return eh.entry;
 }
 
@@ -463,22 +500,46 @@ static void identity_map(u64 *pml4, u64 start, u64 end)
 }
 
 /* 0-4 GiB identity (this loader keeps running after the switch) and 0-1 GiB at
- * KERNEL_VMA, exactly the windows stage 2 provides. 2 MiB pages. */
+ * KERNEL_VMA, exactly the windows stage 2 provides. 2 MiB pages. The higher-half
+ * PD for the first 1 GiB is separate so a physical KASLR slide can be applied. */
+static u64 *pd_hi_first;
+
 static u64 build_page_tables(void)
 {
     u64 *pml4 = alloc_pages_below(1, IDENTITY_LIMIT);
     u64 *pdpt_lo = alloc_pages_below(1, IDENTITY_LIMIT);
     u64 *pdpt_hi = alloc_pages_below(1, IDENTITY_LIMIT);
     u64 *pd = alloc_pages_below(4, IDENTITY_LIMIT);
+    u64 *pdhi = alloc_pages_below(1, IDENTITY_LIMIT);
 
     for (u64 i = 0; i < 4ull * 512; i++)
         pd[i] = (i << 21) | 0x83; /* present, writable, 2 MiB */
+    for (u64 i = 0; i < 512; i++)
+        pdhi[i] = pd[i];
+    pd_hi_first = pdhi;
     for (u64 i = 0; i < 4; i++)
         pdpt_lo[i] = ((uptr)pd + i * PAGE) | 0x3;
-    pdpt_hi[510] = (uptr)pd | 0x3; /* -2 GiB -> physical 0 */
+    pdpt_hi[510] = (uptr)pdhi | 0x3; /* -2 GiB -> physical 0 */
     pml4[0] = (uptr)pdpt_lo | 0x3;
     pml4[511] = (uptr)pdpt_hi | 0x3;
     return (uptr)pml4;
+}
+
+static void kaslr_patch_page_tables(u64 orig_lo, u64 orig_hi, u64 slide)
+{
+    /*
+     * Slide 0 keeps the linear identity copy. For slide != 0 the kernel lands at
+     * 0x100000 + slide (2 MiB aligned), so it never shares the 0-2 MiB page with
+     * low memory; whole 2 MiB PDEs are safe here (BIOS splits that page instead,
+     * because boot_info lives at 0x1000).
+     */
+    if (slide == 0)
+        return;
+    u64 start = orig_lo & ~(PAGE_2M - 1);
+    u64 end = (orig_hi + PAGE_2M - 1) & ~(PAGE_2M - 1);
+
+    for (u64 p = start; p < end; p += PAGE_2M)
+        pd_hi_first[(p >> 21) & 511] = (p + slide) | 0x83;
 }
 
 static u32 e820_type_of(u32 efi_type)
@@ -581,10 +642,10 @@ efi_status efi_main(efi_handle image, struct efi_system_table *system_table)
         memcpy(bi->cmdline, cmdline, n);
     }
 
+    u64 pml4 = build_page_tables();
     u64 entry = load_kernel(kernel, kernel_size, bi);
 
     load_initrd(root, bi);
-    u64 pml4 = build_page_tables();
     u64 image_base = (uptr)li->image_base;
 
     efi_log("loader image at %#llx, stack near %#llx\n", (unsigned long long)image_base,

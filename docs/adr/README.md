@@ -15,3 +15,4 @@ decisions also lives in `docs/PLAN.md` §2 and the design docs.
 | [0007](0007-initrd-instead-of-embedding-programs.md) | initrd, not an embedded program list | Accepted |
 | [0008](0008-copy-on-write-fork.md) | Copy-on-write fork | Accepted |
 | [0009](0009-one-run-queue-scheduler.md) | One run queue after SMP | Accepted |
+| [0010](0010-physical-kaslr-for-the-kernel-image.md) | Physical KASLR for the kernel image | Accepted |

@@ -123,7 +123,8 @@ KTEST(direct_map_is_not_executable)
 KTEST(direct_map_alias_of_kernel_image_is_read_only)
 {
     /* Writing .data through the kernel image is fine; through the alias it is not. */
-    uptr alias = (uptr)phys_to_virt((uptr)&data_word - KERNEL_VMA);
+    uptr slide = boot_info_get()->kernel_phys_start - ((uptr)__kernel_start - KERNEL_VMA);
+    uptr alias = (uptr)phys_to_virt((uptr)&data_word - KERNEL_VMA + slide);
     struct trap_expectation e = try_write(alias);
 
     KEXPECT(e.hit);
@@ -148,9 +149,10 @@ KTEST(translate_reports_section_permissions)
 {
     u64 pa, pte;
     struct address_space *as = vmm_kernel_space();
+    uptr slide = boot_info_get()->kernel_phys_start - ((uptr)__kernel_start - KERNEL_VMA);
 
     KEXPECT(vmm_translate(as, (uptr)&answer, &pa, &pte));
-    KEXPECT_EQ(pa, (uptr)&answer - KERNEL_VMA);
+    KEXPECT_EQ(pa, (uptr)&answer - KERNEL_VMA + slide);
     KEXPECT(!(pte & PTE_WRITE) && !(pte & PTE_NX));
     KEXPECT(vmm_translate(as, (uptr)&rodata_word, &pa, &pte));
     KEXPECT(!(pte & PTE_WRITE) && (pte & PTE_NX));
@@ -669,7 +671,8 @@ KTEST(vmm_walk_reports_the_active_mappings)
     KEXPECT(w.complete);
     KEXPECT(!w.huge); /* the image is mapped with 4 KiB pages */
     KEXPECT_EQ(w.levels, 4);
-    KEXPECT_EQ(w.phys, (va - KERNEL_VMA) & PTE_ADDR);
+    uptr slide = boot_info_get()->kernel_phys_start - ((uptr)__kernel_start - KERNEL_VMA);
+    KEXPECT_EQ(w.phys, ((va - KERNEL_VMA + slide) & PTE_ADDR));
     KEXPECT_EQ(w.level[3].entry & PTE_USER, 0);
 
     /* A user address the kernel's own space does not map stops at the PML4. */
@@ -679,7 +682,7 @@ KTEST(vmm_walk_reports_the_active_mappings)
     KEXPECT_EQ(w.level[0].entry & PTE_PRESENT, 0);
 
     /* The direct map is mapped with 2 MiB (or 1 GiB) pages where aligned. */
-    u64 phys = ((uptr)&vmm_walk_current - KERNEL_VMA) & PTE_ADDR;
+    u64 phys = (((uptr)&vmm_walk_current - KERNEL_VMA) + slide) & PTE_ADDR;
     u64 base2m = (phys + PAGE_SIZE_2M) & ~(PAGE_SIZE_2M - 1); /* next 2 MiB boundary: inside RAM */
 
     KEXPECT(vmm_walk_current((uptr)phys_to_virt(base2m), &w));

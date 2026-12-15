@@ -465,7 +465,7 @@ M6 carry most of the schedule risk.
 4. Copy-on-write `fork()` (done; see §11)
 5. initrd + a minimal VFS, so programs no longer need embedding (done, read-only; see §11)
 6. UEFI loader producing the same `boot_info` (done; see §11)
-7. KASLR for the kernel image (not built yet)
+7. KASLR for the kernel image (done, physical/2 MiB slide; see ADR 0010 and §11)
 
 ---
 
@@ -605,6 +605,12 @@ or something the implementation taught us.
 | ADR files in `docs/adr/` | Nine records (0001-0009) capture the decisions in §2 and the notable deviations. |
 | PMM frame refcount tests | `tests/kernel/test_pmm.c` covers sharing an order-0 frame with `pmm_page_ref()`/`pmm_page_unref()`, and the free/unref misuse panics. |
 | KVM benchmark numbers | The KVM bench (4 vCPUs) gives: pmm alloc+free 71 cycles/29 ns; kmalloc+kfree 69 cycles/28 ns; context switch 109 cycles/44 ns; syscall round trip 111 cycles; wakeup latency of 4 busy threads 6 µs median/12 µs max; cross-CPU wakeup 19 µs median/57 µs max; IPI 69,277 cycles/28,328 ns; `sched_lock` 154,545 waits in 1,610,459 switches at ~3,770 ns each; round-robin wakeup 38,007 µs median/max. `sched_lock` contention is real but far below TCG (88.7% of switches), so per-CPU run queues remain deferred. |
+
+**Built after v1.10.0**
+
+| Item | Notes |
+|------|-------|
+| Physical KASLR for the kernel image (stretch goal 7) | Both loaders pick a 2 MiB-aligned physical slide (RDTSC-seeded) and load/copy the kernel at `linked_phys + slide` while keeping fixed higher-half VAs (`ET_EXEC`, `KERNEL_VMA`). BIOS: 2-pass ELF extent+copy and a separate higher-half PD; the 0-2 MiB page is split into 4 KiB entries when slid so low memory stays linear. UEFI: claims the slid range from firmware (falls back to the linked address) and patches the higher-half PD. VMM records the slide from `boot_info` for early page-table frame addressing and kernel-image mappings. Limitation: physical slide only, not virtual-base/PIE KASLR (see ADR 0010). |
 
 **Learned the hard way** (each one is now covered by a test or a check)
 

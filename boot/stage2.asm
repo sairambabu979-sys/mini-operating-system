@@ -590,12 +590,18 @@ build_page_tables:
     mov     cx, (4 * 4096) / 4
     xor     eax, eax
     rep     stosd
+    ; Clear the higher-half PD too (lives in the former bounce buffer).
+    mov     edi, BOOT_PD_HI
+    mov     ecx, 4096 / 4
+    xor     eax, eax
+    a32 rep stosd
 
     mov     dword [BOOT_PML4 + 0 * 8], BOOT_PDPT_LO | PTE_P | PTE_W
     mov     dword [BOOT_PML4 + 511 * 8], BOOT_PDPT_HI | PTE_P | PTE_W
     mov     dword [BOOT_PDPT_LO + 0 * 8], BOOT_PD | PTE_P | PTE_W
-    mov     dword [BOOT_PDPT_HI + 510 * 8], BOOT_PD | PTE_P | PTE_W
+    mov     dword [BOOT_PDPT_HI + 510 * 8], BOOT_PD_HI | PTE_P | PTE_W
 
+    ; Identity PD (linear).
     mov     di, BOOT_PD
     mov     eax, PTE_P | PTE_W | PTE_PS
     mov     cx, 512
@@ -604,6 +610,12 @@ build_page_tables:
     add     eax, 0x200000
     add     di, 8
     loop    .pde
+    ; Higher-half PD starts as a copy of identity; patch_page_tables() adjusts it
+    ; for the kernel's physical KASLR slide.
+    mov     esi, BOOT_PD
+    mov     edi, BOOT_PD_HI
+    mov     ecx, 4096 / 4
+    a32 rep movsd
     ret
 
 ; --------------------------------------------------------------------------
@@ -656,6 +668,7 @@ long_mode_entry:
 
     call    load_elf                ; RAX = entry point
     mov     rbx, rax
+    call    patch_page_tables
 
     mov     rax, BOOT_INFO_VERSION
     mov     [BOOT_INFO_PHYS + BI_VERSION], eax
@@ -710,15 +723,18 @@ load_elf:
     add     r8, rbx
     mov     r10, -1
     xor     r11d, r11d
+    mov     r13, r8                 ; phdr start
+    mov     r14, r9                 ; phdr count
 
-.phdr:
+    ; Pass 1: validate and compute the physical extent (no copy).
+.phdr1:
     test    r9, r9
-    jz      .done
+    jz      .extent
     cmp     dword [r8], 1           ; PT_LOAD
-    jne     .next
+    jne     .next1
     mov     rdx, [r8 + 40]          ; p_memsz
     test    rdx, rdx
-    jz      .next
+    jz      .next1
 
     mov     rdi, [r8 + 24]          ; p_paddr
     mov     rcx, [r8 + 32]          ; p_filesz
@@ -731,22 +747,74 @@ load_elf:
     cmp     rax, r12
     ja      err_phdr                ; segment data runs past the file
     cmp     rdi, KERNEL_PHYS_MIN
-    jb      err_phdr                ; would overwrite low memory / the loader
+    jb      err_phdr
     mov     rax, rdi
     add     rax, rdx
     jc      err_phdr
     cmp     rax, KERNEL_STAGING
-    ja      err_phdr                ; would overwrite the staged ELF itself
+    ja      err_phdr
 
     cmp     rdi, r10
     cmovb   r10, rdi
     cmp     rax, r11
     cmova   r11, rax
+.next1:
+    add     r8, 56
+    dec     r9
+    jmp     .phdr1
 
+.extent:
+    test    r11, r11
+    jz      err_phdr                ; no loadable segments
+
+    ; Pick a 2 MiB-aligned physical KASLR slide. The kernel's VAs stay fixed
+    ; (ET_EXEC); boot page tables map the linked VAs to the slid PAs.
+    mov     rax, KERNEL_STAGING
+    sub     rax, r11                ; room above the original extent
+    xor     edx, edx
+    mov     rcx, 0x200000
+    div     rcx                     ; RAX = number of 2 MiB slots
+    test    rax, rax
+    jz      .noslide
+    mov     rcx, rax
+    rdtsc                           ; EDX:EAX = TSC
+    shl     rdx, 32
+    or      rax, rdx
+    xor     edx, edx
+    div     rcx                     ; RDX = slot index
+    mov     rax, rdx
+    mov     rcx, 0x200000
+    mul     rcx
+    jmp     .haveslide
+.noslide:
+    xor     eax, eax
+.haveslide:
+    mov     [kernel_slide], rax
+    mov     r15, rax                ; R15 = slide
+
+    ; Pass 2: copy segments to slid physical addresses.
+    mov     r8, r13
+    mov     r9, r14
+.phdr:
+    test    r9, r9
+    jz      .done
+    cmp     dword [r8], 1           ; PT_LOAD
+    jne     .next
+    mov     rdx, [r8 + 40]          ; p_memsz
+    test    rdx, rdx
+    jz      .next
+
+    mov     rdi, [r8 + 24]          ; p_paddr
+    mov     rcx, [r8 + 32]          ; p_filesz
+    mov     rsi, [r8 + 8]           ; p_offset
+    add     rdi, r15                ; slide destination
     add     rsi, rbx
+    push    rcx
     rep     movsb                   ; copy p_filesz bytes
-    mov     rcx, rdx
-    sub     rcx, [r8 + 32]
+    pop     rcx
+    mov     rax, rdx
+    sub     rax, rcx
+    mov     rcx, rax
     xor     eax, eax
     rep     stosb                   ; zero p_memsz - p_filesz bytes (.bss)
 .next:
@@ -754,11 +822,81 @@ load_elf:
     dec     r9
     jmp     .phdr
 .done:
-    test    r11, r11
-    jz      err_phdr                ; no loadable segments
+    add     r10, r15
+    add     r11, r15
     mov     [BOOT_INFO_PHYS + BI_KERNEL_PHYS_START], r10
     mov     [BOOT_INFO_PHYS + BI_KERNEL_PHYS_END], r11
-    mov     rax, [rbx + 24]         ; e_entry
+    mov     rax, [rbx + 24]         ; e_entry (VA stays fixed)
+    ret
+
+; Adjusts BOOT_PD_HI so linked kernel VAs map to the slid physical pages.
+; Identity mapping stays linear. The first 2 MiB page is split into 4 KiB
+; entries because it contains both low memory (boot_info, bootloader) and the
+; kernel image.
+patch_page_tables:
+    push    rbx
+    push    r12
+    push    r13
+    mov     r12, [kernel_slide]
+    test    r12, r12
+    jz      .done
+    mov     r10, [BOOT_INFO_PHYS + BI_KERNEL_PHYS_START]
+    mov     r11, [BOOT_INFO_PHYS + BI_KERNEL_PHYS_END]
+    sub     r10, r12                ; original phys start
+    sub     r11, r12                ; original phys end
+    mov     r8, r10                 ; orig start (unrounded)
+    mov     r9, r11                 ; orig end (unrounded)
+    and     r10, ~0x1FFFFF          ; round down to 2 MiB
+    lea     r11, [r9 + 0x1FFFFF]
+    and     r11, ~0x1FFFFF          ; round up to 2 MiB
+.loop:
+    cmp     r10, r11
+    jae     .flush
+    mov     rcx, r10
+    shr     rcx, 21                 ; PD index (first 1 GiB)
+    and     rcx, 0x1FF
+    cmp     r10, KERNEL_PHYS_MIN
+    jb      .split
+    lea     rdx, [r10 + r12]        ; slid phys for this 2 MiB page
+    or      rdx, PTE_P | PTE_W | PTE_PS
+    mov     [BOOT_PD_HI + rcx*8], rdx
+    add     r10, 0x200000
+    jmp     .loop
+.split:
+    ; PT at BOOT_PT_SPLIT: linear for low pages, slid for kernel pages.
+    push    rcx
+    mov     r13, BOOT_PT_SPLIT
+    xor     ecx, ecx
+.pt:
+    mov     rdx, r10
+    mov     rax, rcx
+    shl     rax, 12
+    add     rdx, rax                ; phys of this 4K page
+    mov     rbx, rdx
+    cmp     rdx, r8
+    jb      .linear
+    cmp     rdx, r9
+    jae     .linear
+    add     rbx, r12                ; slid phys
+.linear:
+    or      rbx, PTE_P | PTE_W
+    mov     [r13 + rcx*8], rbx
+    inc     rcx
+    cmp     ecx, 512
+    jb      .pt
+    pop     rcx
+    mov     rdx, r13
+    or      rdx, PTE_P | PTE_W
+    mov     [BOOT_PD_HI + rcx*8], rdx
+    add     r10, 0x200000
+    jmp     .loop
+.flush:
+    mov     rax, cr3                ; reload TLB after patching page tables
+    mov     cr3, rax
+.done:
+    pop     r13
+    pop     r12
+    pop     rbx
     ret
 
 err_elf:    mov al, 'F'
@@ -821,6 +959,7 @@ kernel_dap:
 staged_sectors: dd 0                ; kernel_sectors + initrd_sectors
 sectors_left:   dd 0
 dest_ptr:       dd 0
+kernel_slide:   dq 0                ; physical KASLR slide (2 MiB aligned)
 boot_drive:     db 0
 
     times   STAGE2_SECTORS * 512 - ($ - $$) db 0    ; fails if stage 2 overflows

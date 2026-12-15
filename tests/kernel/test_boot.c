@@ -53,13 +53,17 @@ KTEST(boot_info_is_the_kernels_own_copy)
     KEXPECT(bi >= (uptr)__data_start && bi + sizeof(struct boot_info) <= (uptr)__data_end);
 }
 
-KTEST(kernel_loaded_at_link_address)
+KTEST(kernel_loaded_at_consistent_physical_address)
 {
     const struct boot_info *bi = boot_info_get();
+    u64 linked_start = (uptr)__kernel_start - KERNEL_VMA;
+    u64 linked_end = (uptr)__kernel_end - KERNEL_VMA;
+    u64 slide = bi->kernel_phys_start - linked_start;
 
-    KEXPECT_EQ(bi->kernel_phys_start, (uptr)__kernel_start - KERNEL_VMA);
-    KEXPECT_EQ(bi->kernel_phys_end, (uptr)__kernel_end - KERNEL_VMA);
-    KEXPECT_EQ(bi->kernel_phys_start, 0x100000);
+    KEXPECT_EQ(bi->kernel_phys_start, linked_start + slide);
+    KEXPECT_EQ(bi->kernel_phys_end, linked_end + slide);
+    KEXPECT_EQ(slide & ((2ull << 20) - 1), 0); /* 2 MiB aligned */
+    KEXPECT(bi->kernel_phys_start >= 0x100000);
 }
 
 KTEST(sections_are_page_aligned_and_ordered)
