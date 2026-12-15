@@ -12,12 +12,18 @@ on:
         type: choice
         options: [release, debug]
         default: release
+  # A PR with the `bench` label runs it too, using the PR's own copy of this
+  # file: workflow_dispatch needs the file on the default branch, and this
+  # workflow starts life on a branch.
+  pull_request:
+    types: [labeled]
 
 permissions:
   contents: read
 
 jobs:
   kvm-bench:
+    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'bench'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
