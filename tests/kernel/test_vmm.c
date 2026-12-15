@@ -530,3 +530,132 @@ KTEST(kernel_stack_overflow_hits_guard_page)
     KEXPECT(e.cr2 >= (uptr)stack - PAGE_SIZE_4K && e.cr2 < (uptr)stack); /* in the guard */
     vfree(stack);
 }
+
+/*
+ * fork()'s memory half: the child starts out sharing every page with the
+ * parent, writable ones read-only and copy-on-write, and the first write on
+ * either side gets that side a private frame.
+ */
+KTEST(vmm_cow_fork_shares_until_written)
+{
+    struct address_space *parent, *child;
+    const char *why = NULL;
+    uptr va = 0x40000000ull;
+    u64 frame = pmm_alloc_page(), pa, pte, parent_pa;
+
+    KEXPECT(frame != PMM_ALLOC_FAILED);
+    parent = vmm_create_user_space();
+    KEXPECT(parent != NULL);
+    if (frame == PMM_ALLOC_FAILED || !parent) {
+        if (parent)
+            vmm_destroy_user_space(parent);
+        return;
+    }
+    memset(phys_to_virt(frame), 0x11, PAGE_SIZE_4K);
+    KEXPECT_EQ(vmm_map(parent, va, frame, PAGE_SIZE_4K, VM_USER | VM_WRITE), 0);
+
+    child = vmm_fork_user_space(parent);
+    KEXPECT(child != NULL);
+    if (!child) {
+        vmm_destroy_user_space(parent);
+        return;
+    }
+
+    /* Both spaces map the same frame, read-only and marked for copying. */
+    KEXPECT(vmm_translate(parent, va, &pa, &pte));
+    KEXPECT_EQ(pa, frame);
+    KEXPECT(!(pte & PTE_WRITE) && (pte & PTE_SW_COW));
+    KEXPECT(vmm_translate(child, va, &pa, &pte));
+    KEXPECT_EQ(pa, frame);
+    KEXPECT(!(pte & PTE_WRITE) && (pte & PTE_SW_COW));
+
+    /* The child writes through an unaligned address: the page is copied. */
+    KEXPECT_EQ(vmm_cow_fault(child, va + 3), 0);
+    KEXPECT(vmm_translate(child, va, &pa, &pte));
+    KEXPECT(pa != frame);
+    KEXPECT((pte & PTE_WRITE) && !(pte & PTE_SW_COW));
+    KEXPECT_EQ(*(u8 *)phys_to_virt(pa), 0x11); /* the old contents came along */
+
+    /* The parent still has the original, and its own next write copies it. */
+    KEXPECT(vmm_translate(parent, va, &parent_pa, &pte));
+    KEXPECT_EQ(parent_pa, frame);
+    KEXPECT(!(pte & PTE_WRITE) && (pte & PTE_SW_COW));
+    KEXPECT_EQ(vmm_cow_fault(parent, va), 0);
+    KEXPECT(vmm_translate(parent, va, &parent_pa, &pte));
+    KEXPECT(parent_pa != frame && (pte & PTE_WRITE) && !(pte & PTE_SW_COW));
+
+    /* Nothing maps a COW page any more; the shared frame was freed. */
+    KEXPECT_EQ(vmm_cow_fault(parent, va), -EINVAL);
+
+    vmm_destroy_user_space(child);
+    vmm_destroy_user_space(parent);
+    /* The original frame went with the last reference to it. */
+    KEXPECT_EQ(pmm_block_order(frame), -1);
+    KEXPECT_EQ(pmm_verify(&why), 0);
+}
+
+/* A read-only page needs no copy: both spaces use the frame as it is. */
+KTEST(vmm_cow_fork_shares_read_only_pages)
+{
+    struct address_space *parent = vmm_create_user_space(), *child;
+    uptr va = 0x40001000ull;
+    u64 frame = pmm_alloc_page(), pa, pte;
+
+    KEXPECT(parent != NULL && frame != PMM_ALLOC_FAILED);
+    if (!parent || frame == PMM_ALLOC_FAILED) {
+        if (parent)
+            vmm_destroy_user_space(parent);
+        return;
+    }
+    memset(phys_to_virt(frame), 0x22, PAGE_SIZE_4K);
+    KEXPECT_EQ(vmm_map(parent, va, frame, PAGE_SIZE_4K, VM_USER), 0);
+    child = vmm_fork_user_space(parent);
+    KEXPECT(child != NULL);
+    if (!child) {
+        vmm_destroy_user_space(parent);
+        return;
+    }
+    KEXPECT(vmm_translate(child, va, &pa, &pte));
+    KEXPECT_EQ(pa, frame);
+    KEXPECT(!(pte & PTE_WRITE) && !(pte & PTE_SW_COW));
+    KEXPECT_EQ(vmm_cow_fault(child, va), -EINVAL); /* not a COW page */
+    KEXPECT_EQ(*(u8 *)phys_to_virt(frame), 0x22);
+
+    vmm_destroy_user_space(child);
+    /* The frame outlived the child: the parent still maps it. */
+    KEXPECT(vmm_translate(parent, va, &pa, &pte));
+    KEXPECT_EQ(pa, frame);
+    vmm_destroy_user_space(parent);
+}
+
+/* A fork that runs out of page-table pages changes nothing, not even a permission. */
+KTEST(vmm_cow_fork_rolls_back_on_out_of_memory)
+{
+    struct address_space *parent = vmm_create_user_space(), *child;
+    const char *why = NULL;
+    uptr va = 0x40002000ull;
+    u64 frame = pmm_alloc_page(), pa, pte;
+
+    KEXPECT(parent != NULL && frame != PMM_ALLOC_FAILED);
+    if (!parent || frame == PMM_ALLOC_FAILED) {
+        if (parent)
+            vmm_destroy_user_space(parent);
+        return;
+    }
+    KEXPECT_EQ(vmm_map(parent, va, frame, PAGE_SIZE_4K, VM_USER | VM_WRITE), 0);
+
+    preempt_disable();
+    long previous = pmm_test_fail_after(1); /* the child PML4, then nothing */
+    child = vmm_fork_user_space(parent);
+
+    (void)pmm_test_fail_after(previous);
+    preempt_enable();
+    KEXPECT(child == NULL);
+
+    /* The parent's page is still its own, writable, and not marked copy-on-write. */
+    KEXPECT(vmm_translate(parent, va, &pa, &pte));
+    KEXPECT_EQ(pa, frame);
+    KEXPECT((pte & PTE_WRITE) && !(pte & PTE_SW_COW));
+    vmm_destroy_user_space(parent); /* frees the frame the parent still maps */
+    KEXPECT_EQ(pmm_verify(&why), 0);
+}

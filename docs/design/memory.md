@@ -98,6 +98,14 @@ it left out (`pmm: <n> MiB of RAM above the 512 GiB direct map left
 unused`). Without the clamp such frames were handed out, and the first
 use through the direct map faulted.
 
+**References.** An allocated 4 KiB frame has one reference when
+`pmm_alloc_page()` returns it. `pmm_page_ref()` adds one and
+`pmm_page_unref()` drops one, freeing the frame with the last: that is
+how two address spaces share a copy-on-write page. `pmm_free_page()`
+refuses a frame whose count is not 1, so a shared frame can never be
+pulled out from under its other owners. Multi-frame blocks have no
+reference counting; they are always owned by one caller.
+
 **Owner tags.** The head `struct page` of each block carries a 16-bit
 `owner`, reset to `PMM_OWNER_NONE` (0) on every allocation and free.
 `pmm_set_owner()` tags an allocated block, and `pmm_block_owner()` reads
@@ -146,6 +154,22 @@ loaded), `CR0.WP` (ring 0 honours read-only pages), and `CR4.PGE`,
 never change (`walk()` panics if one would be created), so a process's
 address space shares the kernel by copying 256 entries once, with no
 synchronization later.
+
+**Copy-on-write.** `vmm_fork_user_space(parent)` builds a child space
+sharing the parent's user frames. Page tables are copied (never shared),
+so each space can change its own mappings; at the leaves, writable pages
+are marked read-only with `PTE_SW_COW` (a software bit) and both spaces
+take a reference to the frame, while read-only pages are shared as they
+are. Only once every allocation has succeeded does the parent's own
+writable pages go read-only, so a fork that runs out of memory changes
+nothing; the parent's TLB is flushed by reloading CR3. A write to a COW
+page faults (`#PF` with the write and present bits); `vmm_cow_fault()`
+copies the frame, maps the copy writable with no COW bit, and drops the
+reference to the old frame. The fault handler retries the instruction.
+Kernel-mode faults to user pages are handled the same way, because
+`copy_to_user()` into a COW page must work too; a real SMAP violation
+faults again on the retry. Destroying either space drops its references,
+so the frame is freed when the last owner lets go.
 
 **W^X at the API.** `vmm_map()` rejects `VM_WRITE | VM_EXEC`.
 

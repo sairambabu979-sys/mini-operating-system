@@ -61,6 +61,17 @@ static inline void pmm_free_page(u64 phys)
     pmm_free_pages(phys, 0);
 }
 
+/*
+ * Extra references to one allocated 4 KiB frame, for sharing it between
+ * address spaces (copy-on-write). pmm_page_ref() adds one and returns phys;
+ * pmm_page_unref() drops one and frees the frame with the last. Both panic
+ * unless phys is the head of an allocated order-0 block that is still in
+ * use: they are for frames a caller owns a reference to, not for arbitrary
+ * addresses.
+ */
+u64 pmm_page_ref(u64 phys);
+void pmm_page_unref(u64 phys);
+
 /* Order of the allocated block at phys, or -1 if phys is not a block head. */
 int pmm_block_order(u64 phys);
 

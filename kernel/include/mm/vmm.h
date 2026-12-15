@@ -71,6 +71,27 @@ bool vmm_translate(const struct address_space *as, uptr va, u64 *pa, u64 *pte);
  */
 __must_check struct address_space *vmm_create_user_space(void);
 
+/*
+ * A second user address space sharing `parent`'s user pages:
+ *   - a writable page becomes read-only in both, with PTE_SW_COW set, and
+ *     each space takes a reference to its frame; the next write faults and
+ *     vmm_cow_fault() gives the writer a private copy,
+ *   - a read-only page stays read-only in both spaces, sharing the frame.
+ * `parent` is the only writer to its page tables (a process's address space
+ * belongs to its one task) and must not be destroyed meanwhile. Any page
+ * tables are copied, never shared. On failure -ENOMEM, nothing changed and
+ * NULL; otherwise the child is returned with the kernel half in place.
+ */
+__must_check struct address_space *vmm_fork_user_space(struct address_space *parent);
+
+/*
+ * Resolves a write fault on a copy-on-write page at va in `as`: installs a
+ * private writable copy and drops the reference to the shared frame. `as`
+ * must be the current task's. Returns 0, -EINVAL if va does not map a COW
+ * page, or -ENOMEM (the mapping is unchanged).
+ */
+__must_check int vmm_cow_fault(struct address_space *as, uptr va);
+
 /* Frees every user page, every user page table, and the PML4. Must not be active. */
 void vmm_destroy_user_space(struct address_space *as);
 
