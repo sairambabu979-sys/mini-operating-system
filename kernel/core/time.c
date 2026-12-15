@@ -47,9 +47,8 @@ static void tick_interrupt(struct trap_frame *frame, void *ctx)
     (void)frame;
     (void)ctx;
     percpu_inc(ticks);
-    if (this_cpu_id() != 0)
-        return; /* one clock: N CPUs counting into it would run it N times too fast */
-    ticks++;
+    if (this_cpu_id() == 0)
+        ticks++; /* one clock: N CPUs counting into it would run it N times too fast */
     if (tick_hook)
         tick_hook();
 }

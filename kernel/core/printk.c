@@ -11,6 +11,10 @@
  *   - So once interrupts are live, a message printed with interrupts off
  *     (an IRQ handler, code holding a spinlock) is only logged; whoever
  *     next prints with interrupts on, or the idle loop, draws it.
+ *   - Only the boot CPU draws, as only it takes device interrupts: then a
+ *     print there with interrupts on has drawn by the time it returns.
+ *     Another CPU's output is logged (and on COM1) at once; the boot
+ *     CPU draws it, at the latest from the console thread, pinned there.
  *   - One context feeds the screen at a time, with preemption off: a
  *     feeder switched away from mid-draw would hold the screen for as
  *     long as other tasks kept running. Another context that finds it
@@ -27,6 +31,7 @@
  * messages and is fed them from the ring.
  */
 #include <arch/irqflags.h>
+#include <arch/percpu.h>
 #include <core/panic.h>
 #include <core/preempt.h>
 #include <core/printk.h>
@@ -125,7 +130,7 @@ static void message_done(void)
         }
         return;
     }
-    if (!live || arch_irqs_enabled())
+    if (this_cpu_id() == 0 && (!live || arch_irqs_enabled()))
         feed_screen();
 }
 
@@ -200,7 +205,7 @@ bool console_is_live(void)
 
 void console_drain(void)
 {
-    if (!panic_in_progress())
+    if (!panic_in_progress() && this_cpu_id() == 0)
         feed_screen();
 }
 
@@ -216,7 +221,12 @@ static int console_thread(void *arg)
 
 void console_start_thread(void)
 {
-    if (screen && !kthread_create(console_thread, NULL, "console", KTHREAD_DETACHED))
+    struct task *t =
+        screen ? kthread_create(console_thread, NULL, "console", KTHREAD_DETACHED) : NULL;
+
+    if (t)
+        task_pin(t, 0); /* only the boot CPU draws */
+    else if (screen)
         kprintf("WARNING: console: no drain thread; deferred output waits for idle\n");
 }
 

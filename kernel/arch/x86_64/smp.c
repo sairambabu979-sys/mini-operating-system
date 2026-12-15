@@ -27,6 +27,7 @@
 #include <core/irq.h>
 #include <core/klog.h>
 #include <core/panic.h>
+#include <core/preempt.h>
 #include <core/printk.h>
 #include <core/time.h>
 #include <lib/cmdline.h>
@@ -105,7 +106,7 @@ static __noreturn void ap_fail(const char *why)
 /*
  * The first C code of a started CPU, on its own stack and still on the
  * startup page tables (ap_start.asm). It sets itself up as the boot CPU
- * is set up, comes online, and halts between interrupts: its tick and IPIs.
+ * is set up, comes online, and becomes its idle task, whose stack it is on.
  */
 __noreturn void ap_entry(u32 cpu)
 {
@@ -128,8 +129,7 @@ __noreturn void ap_entry(u32 cpu)
         ap_fail(why);
     time_start_ap_tick();
     __atomic_store_n(&starting.online, true, __ATOMIC_RELEASE);
-    for (;;)
-        __asm__ volatile("sti; hlt" ::: "memory"); /* one asm: no interrupt slips in between */
+    sched_idle_run(); /* tasks come with reschedule IPIs */
 }
 
 /* --- starting them ---------------------------------------------------------- */
@@ -146,6 +146,7 @@ static u32 parse_cpus(const char *s)
 
 static void call_interrupt(struct trap_frame *frame, void *ctx);
 static void tlb_interrupt(struct trap_frame *frame, void *ctx);
+static void resched_interrupt(struct trap_frame *frame, void *ctx);
 
 /*
  * Copies the startup code below 1 MiB and builds its page tables. Returns
@@ -179,6 +180,7 @@ static u64 prepare_startup(void)
     boot_cpu.pat = cpu_features()->pat ? rdmsr(MSR_PAT) : 0;
     BUG_ON(irq_register_local(VEC_SMP_CALL, call_interrupt, NULL) != 0);
     BUG_ON(irq_register_local(VEC_TLB_FLUSH, tlb_interrupt, NULL) != 0);
+    BUG_ON(irq_register_local(VEC_RESCHEDULE, resched_interrupt, NULL) != 0);
     return low;
 }
 
@@ -394,6 +396,18 @@ void smp_call_all(void (*fn)(void *), void *arg)
         if (cpu != me)
             wait_for(cpu);
     __atomic_store_n(&calls_out, false, __ATOMIC_RELEASE);
+}
+
+static void resched_interrupt(struct trap_frame *frame, void *ctx)
+{
+    (void)frame;
+    (void)ctx;
+    set_need_resched(true); /* irq_exit_hook() switches, after the EOI */
+}
+
+void smp_send_reschedule(u32 cpu)
+{
+    lapic_send_ipi(apic_ids[cpu], VEC_RESCHEDULE);
 }
 
 /* --- TLB shootdowns --------------------------------------------------------- */

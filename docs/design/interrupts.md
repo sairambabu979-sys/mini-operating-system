@@ -195,22 +195,22 @@ that stops or crawls, or an implausible TSC rate, either.
 
 | Run | Path exercised | Skips |
 |-----|----------------|------:|
-| `disk-ktest.img` (BIOS), 128 MiB and 4 GiB | APIC path, HPET reference, RSDP found by scanning, RSDT | 5 |
+| `disk-ktest.img` (BIOS), 128 MiB and 4 GiB | APIC path, HPET reference, RSDP found by scanning, RSDT | 8 |
 | `disk-ktest.img` with `-smp 2` and with `-smp 4` | APIC path, every CPU the MADT lists started ([smp.md](smp.md)) | 1 |
 | `disk-ktest-cpus2.img` (`ktest cpus=2`) with `-smp 4` | two of the four CPUs started | 1 |
-| `disk-ktest.img` with `-machine pc,hpet=off` | APIC path, PIT channel 2 reference | 7 |
-| `disk-ktest.img` with `-machine pc,pit=off` | APIC path, HPET reference, no PIT at all | 8 |
+| `disk-ktest.img` with `-machine pc,hpet=off` | APIC path, PIT channel 2 reference | 10 |
+| `disk-ktest.img` with `-machine pc,pit=off` | APIC path, HPET reference, no PIT at all | 11 |
 | `disk-ktest.img` with `-machine pc,pit=off,hpet=off` | no reference clock: must panic with `no working reference clock: the PIT (no HPET) did not time a 50 ms window` | – |
-| `disk-ktest-nohpet.img` (`ktest nohpet`) | APIC path, PIT channel 2 reference although ACPI lists an HPET | 7 |
+| `disk-ktest-nohpet.img` (`ktest nohpet`) | APIC path, PIT channel 2 reference although ACPI lists an HPET | 10 |
 | `disk-ktest-nohpet.img` with `-machine pc,pit=off` | must panic with `the PIT (HPET not used)` | – |
-| `disk-ktest.img` with `-cpu max,-apic` | 8259 + PIT tick chosen automatically (the CPU has no local APIC), HPET reference; no `lapic:` or `ioapic:` line | 13 |
+| `disk-ktest.img` with `-cpu max,-apic` | 8259 + PIT tick chosen automatically (the CPU has no local APIC), HPET reference; no `lapic:` or `ioapic:` line | 16 |
 | `disk-demo.img` with `-machine pc,acpi=off` | no RSDP, so no MADT and no HPET: 8259 + PIT tick chosen automatically, PIT reference, through the whole `init` demo | – |
-| `disk-ktest-noapic.img` | 8259 + PIT tick, HPET reference | 13 |
-| `disk-ktest-noapic.img` with `-machine pc,hpet=off` | 8259 + PIT tick, PIT reference | 15 |
+| `disk-ktest-noapic.img` | 8259 + PIT tick, HPET reference | 16 |
+| `disk-ktest-noapic.img` with `-machine pc,hpet=off` | 8259 + PIT tick, PIT reference | 18 |
 | `disk-ktest-noapic.img` with `-machine pc,pit=off` | 8259 path without a PIT: must panic with `no PIT: the 8259 path (noapic on the command line) has no other tick` | – |
-| `disk-uefi-ktest.img` | APIC path, RSDP from the EFI configuration table, XSDT | 5 |
+| `disk-uefi-ktest.img` | APIC path, RSDP from the EFI configuration table, XSDT | 8 |
 | `disk-uefi-ktest.img` with `-smp 2` | the other CPU started after `ExitBootServices` | 1 |
-| `disk-ktest-x2apic.img` (`make test-x2apic`) | APIC path in x2APIC mode, HPET reference | 5 |
+| `disk-ktest-x2apic.img` (`make test-x2apic`) | APIC path in x2APIC mode, HPET reference | 8 |
 | `disk-ktest-x2apic.img` with `-smp 2` | x2APIC mode, which the started CPU switches itself into | 1 |
 
 The in-kernel tests check each configuration against its command line
@@ -226,7 +226,7 @@ no-ops. Tests that do not apply to a configuration report TAP `# SKIP`:
   APIC: eight in `test_apic.c`, and the scheduler's IRQ-wakeup test, which
   sends a self-IPI. The PIT tick test runs there. Without an HPET as
   well, the two HPET tests also skip: eleven;
-- on one CPU, that is in every run but the `-smp` ones, the four tests
+- on one CPU, that is in every run but the `-smp` ones, the seven tests
   in `test_smp.c` that need a second CPU. The table's counts include
   them.
 

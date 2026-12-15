@@ -47,7 +47,9 @@
 #define TASK_MAX 256
 
 /* struct task's running_on when it runs on no CPU. */
-#define TASK_NOT_RUNNING ((u32) - 1)
+#define TASK_NOT_RUNNING 0xFFFFFFFFu
+/* task_pin()'s `cpu` for a task any CPU may run. */
+#define TASK_ANY_CPU 0xFFFFFFFFu
 
 enum task_state {
     TASK_RUNNING,  /* on the CPU */
@@ -105,12 +107,13 @@ struct task {
 
     u8 level;         /* 0 is the top */
     bool ran_lately;  /* switched in since the last boost */
+    bool idle;        /* a CPU's idle task */
     u64 level_cycles; /* TSC cycles used at this level, added up at each schedule() */
     u64 ran_since;    /* TSC when it was switched in */
     u64 woken_tsc;    /* TSC at its last wakeup (the latency benchmark) */
 
     u32 running_on; /* its CPU while it runs there, else TASK_NOT_RUNNING (sched_lock) */
-    bool idle;      /* a CPU's idle task */
+    u32 pinned;     /* the one CPU that may run it, or TASK_ANY_CPU */
 };
 
 static_assert(__builtin_offsetof(struct task, saved_rsp) == 0, "switch.asm assumes offset 0");
@@ -129,6 +132,17 @@ struct task *task_current(void);
  */
 struct task *sched_idle_task_alloc(u32 cpu);
 void sched_idle_task_free(struct task *t);
+
+/* For smp.c: a started CPU, on its idle task's stack, runs the idle loop for good. */
+__noreturn void sched_idle_run(void);
+
+/*
+ * Lets only CPU `cpu` run `t` (TASK_ANY_CPU: every CPU), from its next
+ * switch; a task that pins itself elsewhere moves at once. A new task
+ * starts pinned as its creator is. The kernel tests pin themselves to CPU
+ * 0, so the suite keeps the one-CPU properties it was written for.
+ */
+void task_pin(struct task *t, u32 cpu);
 
 enum {
     KTHREAD_DETACHED = 1u << 0,
