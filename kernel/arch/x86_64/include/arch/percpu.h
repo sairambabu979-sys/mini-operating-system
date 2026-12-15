@@ -20,14 +20,18 @@
 
 #define CPU_MAX 32
 
+struct task;
+
 struct percpu {
-    u64 kernel_rsp;    /* top of the current task's kernel stack */
-    u64 user_rsp;      /* scratch: user RSP during syscall entry */
-    u32 id;            /* index in cpus[]; 0 is the boot CPU */
-    u32 preempt_count; /* see <core/preempt.h> */
-    u32 irq_depth;     /* interrupt handlers running on this CPU */
-    u32 ticks;         /* this CPU's timer interrupts; wraps after 49 days */
-    bool need_resched; /* see <core/preempt.h> */
+    u64 kernel_rsp;       /* top of the current task's kernel stack */
+    u64 user_rsp;         /* scratch: user RSP during syscall entry */
+    struct task *current; /* the task running here: task_current() */
+    struct task *idle;    /* this CPU's idle task */
+    u32 id;               /* index in cpus[]; 0 is the boot CPU */
+    u32 preempt_count;    /* see <core/preempt.h> */
+    u32 irq_depth;        /* interrupt handlers running on this CPU */
+    u32 ticks;            /* this CPU's timer interrupts; wraps after 49 days */
+    bool need_resched;    /* see <core/preempt.h> */
 };
 
 extern struct percpu cpus[CPU_MAX];
@@ -41,6 +45,11 @@ void percpu_init(u32 cpu);
 #define percpu_read_u32(field, out)                                                                \
     __asm__ volatile("movl %%gs:%c1, %0" : "=r"(out) : "i"(PERCPU_OFF(field)))
 #define percpu_inc(field) __asm__ volatile("incl %%gs:%c0" : : "i"(PERCPU_OFF(field)) : "memory")
+/* For the pointer fields. */
+#define percpu_read_ptr(field, out)                                                                \
+    __asm__ volatile("movq %%gs:%c1, %0" : "=r"(out) : "i"(PERCPU_OFF(field)))
+#define percpu_write_ptr(field, value)                                                             \
+    __asm__ volatile("movq %0, %%gs:%c1" : : "r"(value), "i"(PERCPU_OFF(field)) : "memory")
 #define percpu_dec(field) __asm__ volatile("decl %%gs:%c0" : : "i"(PERCPU_OFF(field)) : "memory")
 
 static __always_inline u32 this_cpu_id(void)

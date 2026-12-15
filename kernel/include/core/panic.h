@@ -30,8 +30,10 @@ void panic_set_exit_on_panic(bool exit_qemu);
  * "detect misuse" path in the kernel is written.
  */
 struct kjmp_buf;
+struct task;
 struct panic_expectation {
     bool armed;
+    struct task *owner; /* the task that armed it: another one's panic is real */
     bool hit;
     struct kjmp_buf *resume;
     char message[160];

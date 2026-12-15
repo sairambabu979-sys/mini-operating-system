@@ -17,6 +17,7 @@
 #include <core/printk.h>
 #include <drivers/qemu.h>
 #include <lib/printf.h>
+#include <sched/sched.h>
 
 #define BACKTRACE_MAX_DEPTH 32
 
@@ -26,7 +27,7 @@ static struct panic_expectation *expectation;
 
 void panic_expect(struct panic_expectation *e, struct kjmp_buf *resume)
 {
-    *e = (struct panic_expectation){.armed = true, .resume = resume};
+    *e = (struct panic_expectation){.armed = true, .owner = task_current(), .resume = resume};
     expectation = e;
 }
 
@@ -186,7 +187,7 @@ __noreturn void panic(const char *fmt, ...)
 {
     va_list ap;
 
-    if (expectation && expectation->armed) {
+    if (expectation && expectation->armed && expectation->owner == task_current()) {
         struct panic_expectation *e = expectation;
 
         e->armed = false;

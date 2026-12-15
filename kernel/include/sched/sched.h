@@ -46,6 +46,9 @@
  */
 #define TASK_MAX 256
 
+/* struct task's running_on when it runs on no CPU. */
+#define TASK_NOT_RUNNING ((u32) - 1)
+
 enum task_state {
     TASK_RUNNING,  /* on the CPU */
     TASK_RUNNABLE, /* on the run queue */
@@ -105,6 +108,9 @@ struct task {
     u64 level_cycles; /* TSC cycles used at this level, added up at each schedule() */
     u64 ran_since;    /* TSC when it was switched in */
     u64 woken_tsc;    /* TSC at its last wakeup (the latency benchmark) */
+
+    u32 running_on; /* its CPU while it runs there, else TASK_NOT_RUNNING (sched_lock) */
+    bool idle;      /* a CPU's idle task */
 };
 
 static_assert(__builtin_offsetof(struct task, saved_rsp) == 0, "switch.asm assumes offset 0");
@@ -113,7 +119,16 @@ static_assert(__builtin_offsetof(struct task, saved_rsp) == 0, "switch.asm assum
 void sched_init(void);
 bool sched_is_running(void);
 
+/* The task running on this CPU: one per-CPU read, right on whichever CPU runs it. */
 struct task *task_current(void);
+
+/*
+ * For smp.c: the idle task of CPU `cpu`, which it starts on and runs; NULL
+ * when out of memory. Free it with sched_idle_task_free() if the CPU does
+ * not start.
+ */
+struct task *sched_idle_task_alloc(u32 cpu);
+void sched_idle_task_free(struct task *t);
 
 enum {
     KTHREAD_DETACHED = 1u << 0,

@@ -114,8 +114,10 @@ u64 trap_ac_entries(void);
  * fixup or, failing that, via klongjmp to `resume`. Used by ktests only.
  */
 struct kjmp_buf;
+struct task;
 struct trap_expectation {
     bool armed;
+    struct task *owner; /* the task that armed it: another one's trap goes by */
     u64 vector;
     struct kjmp_buf *resume; /* NULL: rely on the exception table */
     /* Filled in when the trap fires: */

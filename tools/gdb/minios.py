@@ -14,6 +14,7 @@ import gdb
 HHDM_BASE = 0xFFFF800000000000
 PTE_ADDR = 0x000FFFFFFFFFF000
 STATES = {0: "RUNNING", 1: "RUNNABLE", 2: "BLOCKED", 3: "ZOMBIE"}
+NOT_RUNNING = 0xFFFFFFFF  # struct task's running_on off every CPU (TASK_NOT_RUNNING)
 
 
 def read_u64(addr: int) -> int:
@@ -31,12 +32,11 @@ class Tasks(gdb.Command):
         task_type = gdb.lookup_type("struct task")
         offset = int(gdb.parse_and_eval("&((struct task *)0)->all_link"))
         head = gdb.parse_and_eval("&all_tasks")
-        current = int(gdb.parse_and_eval("current_task"))
         node = head["next"]
         print(f"{'':2}{'PID':>4}  {'STATE':<9} {'NAME':<16} {'TICKS':>7} {'SWITCHES':>9}  RQ")
         while int(node) != int(head):
             task = gdb.Value(int(node) - offset).cast(task_type.pointer()).dereference()
-            mark = "*" if int(node) - offset == current else " "
+            mark = "*" if int(task["running_on"]) != NOT_RUNNING else " "  # on some CPU now
             state = STATES.get(int(task["state"]), "?")
             name = task["name"].string()
             print(f"{mark:2}{int(task['pid']):>4}  {state:<9} {name:<16} "

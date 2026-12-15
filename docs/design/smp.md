@@ -1,6 +1,6 @@
 # SMP (design)
 
-**Status: parts 1 to 3 built; parts 4 and 5 proposed.** This is stretch goal 3 in
+**Status: parts 1 to 3 and the first half of part 4 built; the rest proposed.** This is stretch goal 3 in
 [PLAN.md](../PLAN.md#stretch-goals-post-v10-in-priority-order): starting
 the other CPUs, real spinlocks, and a scheduler that uses every CPU. When
 it is built, each section moves into the design document it changes
@@ -34,9 +34,11 @@ Today one `struct percpu` holds the syscall stack, and `preempt_count`,
 globals. All of them become per-CPU, in one array:
 
 ```c
-struct percpu {            /* arch/percpu.h, as parts 1 and 2 built it */
+struct percpu {            /* arch/percpu.h, as parts 1 to 4a built it */
     u64 kernel_rsp;        /* syscall.asm, through asm-offsets as before */
     u64 user_rsp;
+    struct task *current;  /* task_current(): one read through GS */
+    struct task *idle;     /* this CPU's idle task */
     u32 id;                /* index in cpus[]; 0 is the boot CPU */
     u32 preempt_count;
     u32 irq_depth;
@@ -47,7 +49,7 @@ struct percpu {            /* arch/percpu.h, as parts 1 and 2 built it */
 extern struct percpu cpus[CPU_MAX];
 ```
 
-`current` and the idle task join it in part 4. The TLB shootdown slots
+`current` and the idle task joined it in part 4a. The TLB shootdown slots
 (part 3) are an array in `smp.c` instead, since every CPU reads every
 one. Each CPU points GS_BASE at its own entry, so the entry code
 keeps using `[gs:PERCPU_KERNEL_RSP]` unchanged; `percpu_init()` is the
@@ -300,10 +302,10 @@ Besides the per-CPU state and the interrupts-off sections above:
   `irq_count()`'s counters, so they count atomically, and so do NMIs.
   The boot CPU alone reports NMIs: one reporter for one count, and no
   report lands while a test on the boot CPU holds interrupts off.
-- **The test hooks** `trap_expect()` and `panic_expect()` are global: one
-  armed on one CPU would catch another CPU's trap. No test arms one while
-  another CPU runs its code; part 4, which runs tasks everywhere, makes
-  them per-CPU.
+- **The test hooks** `trap_expect()` and `panic_expect()` were global: one
+  armed on one CPU would catch another CPU's trap. Since part 4a each
+  belongs to the task that armed it, and another task's trap or panic,
+  on any CPU, goes by.
 - **Tests that call `preempt_disable()`** (in `test_sched.c`,
   `test_pipe.c`, `test_user.c` and `test_vmm.c`). On one CPU it stops
   every other thread; with more, it stops none. Where a test relies on
@@ -336,9 +338,18 @@ Each part is one PR that leaves the suite green.
    - a mapping freed on one CPU faults on every CPU afterwards, read by a
      probe with an exception-table fixup;
    - every CPU shooting down at once, interrupts off, all finish.
-4. **The scheduler on every CPU.** Per-CPU `current` and idle,
-   `running_on`, wakeup placement, reschedule IPIs and pinning. The whole
-   suite passes under `-smp 1`, `2` and `4`. Tests:
+4. **The scheduler on every CPU**, in two halves.
+   - **4a (built): no change in behaviour.** Each CPU's `current` and
+     idle task in its `struct percpu`; each task's `running_on`, set and
+     cleared under `sched_lock` at each switch, which `wake_locked()` and
+     the boost test where they compared a task with the one current task;
+     and the test hooks owned by the task that armed them. The other CPUs
+     start on their idle task's stack but still run no task. Tests: each
+     CPU runs its own task, which knows where it runs; a trap expectation
+     catches only its own task's trap.
+   - **4b: the other CPUs run tasks.** Wakeup placement, reschedule IPIs
+     and pinning. The whole suite passes under `-smp 1`, `2` and `4`.
+     Tests:
    - four spinners on four CPUs each get nearly a whole CPU;
    - no task ever runs on two CPUs at once;
    - a sleeper woken across CPUs runs within a tick;

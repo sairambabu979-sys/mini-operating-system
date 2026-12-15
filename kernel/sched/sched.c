@@ -28,6 +28,7 @@
 
 #include <arch/cpu.h>
 #include <arch/irqflags.h>
+#include <arch/percpu.h>
 #include <arch/segments.h>
 #include <core/boot.h>
 #include <core/irq.h>
@@ -70,8 +71,6 @@ static struct list_head sleep_list = LIST_HEAD_INIT(sleep_list);
 static struct list_head all_tasks = LIST_HEAD_INIT(all_tasks);
 
 static struct task boot_task;
-static struct task *idle_task;
-static struct task *current_task;
 static int next_pid = 2; /* 0: idle, 1: the boot task (kmain) */
 static bool running;
 static u64 context_switches;
@@ -83,7 +82,18 @@ static_assert(TASK_MAX + VMALLOC_QUARANTINE <= VMALLOC_REUSE_SLOTS, "vmalloc reu
 
 struct task *task_current(void)
 {
-    return current_task;
+    struct task *t;
+
+    percpu_read_ptr(current, t);
+    return t;
+}
+
+static struct task *this_idle(void)
+{
+    struct task *t;
+
+    percpu_read_ptr(idle, t);
+    return t;
 }
 
 bool sched_is_running(void)
@@ -107,7 +117,7 @@ static void unlock_sched(irqflags_t flags)
 
 static void enqueue(struct task *t)
 {
-    if (t->on_rq || t == idle_task)
+    if (t->on_rq || t->idle)
         return;
     list_push_back(&run_queue[t->level], &t->run_link);
     t->on_rq = true;
@@ -155,14 +165,14 @@ static void wake_locked(struct task *t)
     if (t->state != TASK_BLOCKED)
         return;
     /*
-     * An interrupt handler can wake the very task it interrupted: one
-     * between sched_prepare_wait() and its condition check. It is still on
-     * the CPU, so it only becomes RUNNING again; queueing it would leave a
+     * A task can be woken while it is still on a CPU: one between
+     * sched_prepare_wait() and its condition check, interrupted by the
+     * handler that wakes it. It only becomes RUNNING again; queueing it would leave a
      * stale run-queue entry once it carries on (and, if it then exits, a
      * zombie that gets scheduled, or a freed task still queued). Should it
      * still call schedule(), a RUNNING prev is simply a yield.
      */
-    if (t == current_task) {
+    if (t->running_on != TASK_NOT_RUNNING) {
         t->state = TASK_RUNNING;
         return;
     }
@@ -173,7 +183,9 @@ static void wake_locked(struct task *t)
      * exit, or at the next preemption point if a task woke it. A task at
      * the same level waits its turn.
      */
-    if (current_task == idle_task || t->level < current_task->level)
+    struct task *cur = task_current();
+
+    if (cur->idle || t->level < cur->level)
         set_need_resched(true);
 }
 
@@ -234,6 +246,7 @@ static void task_init_common(struct task *t, const char *name)
     list_init(&t->wait_link);
     list_init(&t->all_link);
     wait_queue_init(&t->child_exit);
+    t->running_on = TASK_NOT_RUNNING;
 }
 
 struct task *sched_task_alloc(int (*fn)(void *), void *arg, const char *name, int *err)
@@ -274,8 +287,8 @@ void sched_admit(struct task *t, unsigned flags)
     t->pid = next_pid++;
     t->detached = flags & KTHREAD_DETACHED;
     if (!t->detached) {
-        t->parent = current_task;
-        list_push_back(&current_task->children, &t->sibling);
+        t->parent = task_current();
+        list_push_back(&t->parent->children, &t->sibling);
     }
     list_push_back(&all_tasks, &t->all_link);
     ntasks++;
@@ -350,7 +363,7 @@ static bool charge(struct task *t, u64 now)
 
 static void __schedule(bool preempted)
 {
-    struct task *prev = current_task;
+    struct task *prev = task_current();
     irqflags_t flags;
 
     if (preempt_count() != 0)
@@ -362,7 +375,7 @@ static void __schedule(bool preempted)
     set_need_resched(false);
 
     u64 now = rdtsc();
-    bool used = prev != idle_task && charge(prev, now); /* before queueing: it may move down */
+    bool used = !prev->idle && charge(prev, now); /* before queueing: it may move down */
 
     if (prev->state == TASK_RUNNING || (preempted && prev->state == TASK_BLOCKED)) {
         make_runnable(prev);
@@ -372,7 +385,7 @@ static void __schedule(bool preempted)
          * that rest, then another for its next slice: every cut would cost
          * it a slice.
          */
-        if (preempted && !used && prev != idle_task) {
+        if (preempted && !used && !prev->idle) {
             list_remove(&prev->run_link);
             list_push_front(&run_queue[prev->level], &prev->run_link);
         }
@@ -383,7 +396,7 @@ static void __schedule(bool preempted)
     struct task *next = dequeue();
 
     if (!next)
-        next = idle_task;
+        next = this_idle();
     next->state = TASK_RUNNING;
     next->ran_since = now;
     next->ran_lately = true;
@@ -395,8 +408,10 @@ static void __schedule(bool preempted)
     context_switches++;
     next->switches_in++;
 
-    sched_arch_switch(prev, next); /* address space, kernel stack, FPU */
-    current_task = next;
+    sched_arch_switch(prev, next);       /* address space, kernel stack, FPU */
+    prev->running_on = TASK_NOT_RUNNING; /* no other CPU takes it before the lock drops */
+    next->running_on = this_cpu_id();
+    percpu_write_ptr(current, next);
     struct task *last = switch_context(prev, next);
 
     /* We are `prev` again, resumed by someone else's switch. */
@@ -443,8 +458,10 @@ static void boost_locked(u64 now)
         bool waiting = t->state == TASK_BLOCKED;
         bool starved = t->state == TASK_RUNNABLE && !t->ran_lately;
 
-        t->ran_lately = t == current_task; /* it runs on into the next period */
-        if (t == current_task || t == idle_task || t->level == 0 || !(waiting || starved))
+        bool runs = t->running_on != TASK_NOT_RUNNING;
+
+        t->ran_lately = runs; /* it runs on into the next period */
+        if (runs || t->idle || t->level == 0 || !(waiting || starved))
             continue;
         t->level = 0;
         t->time_slice = slice_ticks[0];
@@ -455,7 +472,7 @@ static void boost_locked(u64 now)
             lifted_queued = true;
         }
     }
-    if (lifted_queued && current_task != idle_task && current_task->level > 0)
+    if (lifted_queued && !task_current()->idle && task_current()->level > 0)
         set_need_resched(true);
     last_boost_tick = now;
     boost_requested = false;
@@ -465,9 +482,10 @@ static void boost_locked(u64 now)
 static void sched_tick(void)
 {
     u64 now = time_ticks();
+    struct task *cur = task_current();
 
     spin_lock_raw(&sched_lock);
-    current_task->runtime_ticks++;
+    cur->runtime_ticks++;
 
     while (!list_empty(&sleep_list)) {
         struct task *t = list_first_entry(&sleep_list, struct task, wait_link);
@@ -477,12 +495,12 @@ static void sched_tick(void)
         wake_locked(t);
     }
 
-    if (current_task == idle_task) {
+    if (cur->idle) {
         if (any_queued())
             set_need_resched(true);
-    } else if (current_task->time_slice > 0) {
-        current_task->time_slice--;
-        if (current_task->time_slice == 0)
+    } else if (cur->time_slice > 0) {
+        cur->time_slice--;
+        if (cur->time_slice == 0)
             set_need_resched(true);
     }
     if (top_level == 0 && (boost_requested || now - last_boost_tick >= SCHED_BOOST_TICKS))
@@ -495,7 +513,7 @@ static void sched_tick(void)
 void sleep_ticks(u64 n)
 {
     u64 deadline = time_ticks() + n;
-    struct task *t = current_task;
+    struct task *t = task_current();
 
     if (n == 0) {
         sched_yield();
@@ -551,7 +569,7 @@ void wait_queue_init(struct wait_queue *wq)
 
 void sched_prepare_wait(struct wait_queue *wq)
 {
-    struct task *t = current_task;
+    struct task *t = task_current();
     irqflags_t flags;
 
     lock_sched(&flags);
@@ -567,7 +585,7 @@ void sched_prepare_wait(struct wait_queue *wq)
 
 void sched_finish_wait(struct wait_queue *wq)
 {
-    struct task *t = current_task;
+    struct task *t = task_current();
     irqflags_t flags;
 
     lock_sched(&flags);
@@ -601,10 +619,10 @@ void wake_up_all(struct wait_queue *wq)
 
 __noreturn void task_exit(int code)
 {
-    struct task *t = current_task;
+    struct task *t = task_current();
     irqflags_t flags;
 
-    if (t == &boot_task || t == idle_task)
+    if (t == &boot_task || t->idle)
         panic("task %s (pid %d) must never exit", t->name, t->pid);
 
     /*
@@ -639,7 +657,7 @@ __noreturn void task_exit(int code)
 
 int task_wait(int pid, int *status)
 {
-    struct task *self = current_task;
+    struct task *self = task_current();
 
     for (;;) {
         irqflags_t flags;
@@ -728,16 +746,19 @@ void sched_init(void)
     boot_task.time_slice = slice_ticks[top_level];
     boot_task.ran_since = rdtsc();
     list_push_back(&all_tasks, &boot_task.all_link);
-    current_task = &boot_task;
+    boot_task.running_on = 0;
+    percpu_write_ptr(current, &boot_task);
 
     int err;
+    struct task *idle_task = sched_task_alloc(idle_main, NULL, "idle", &err);
 
-    idle_task = sched_task_alloc(idle_main, NULL, "idle", &err);
     if (!idle_task)
         panic("sched: cannot allocate the idle task");
     idle_task->pid = 0;
+    idle_task->idle = true;
     idle_task->state = TASK_RUNNABLE; /* never on the run queue: picked when it is empty */
     list_push_back(&all_tasks, &idle_task->all_link); /* counted in ntasks; listed too */
+    percpu_write_ptr(idle, idle_task);
 
     ntasks = 2;
     last_boost_tick = time_ticks();
@@ -750,6 +771,27 @@ void sched_init(void)
         pr_info("MLFQ, %d levels (%u/%u/%u ms slices), boost every %d ms, %lu KiB kernel stacks\n",
                 SCHED_LEVELS, slice_ticks[0], slice_ticks[1], slice_ticks[2], SCHED_BOOST_TICKS,
                 KSTACK_SIZE / 1024);
+}
+
+/* Another CPU's idle tasks are not in the task tree: nothing waits for them or lists them. */
+struct task *sched_idle_task_alloc(u32 cpu)
+{
+    int err;
+    struct task *t = sched_task_alloc(idle_main, NULL, "idle", &err);
+
+    if (!t)
+        return NULL;
+    t->idle = true;
+    t->state = TASK_RUNNING; /* the CPU starts on its stack */
+    t->running_on = cpu;
+    cpus[cpu].idle = t;
+    cpus[cpu].current = t;
+    return t;
+}
+
+void sched_idle_task_free(struct task *t)
+{
+    task_free(t);
 }
 
 void sched_get_stats(struct sched_stats *out)

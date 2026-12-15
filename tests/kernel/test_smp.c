@@ -306,3 +306,55 @@ KTEST(smp_shootdowns_from_every_cpu_at_once_all_finish)
     for (u32 cpu = 0; cpu < n; cpu++)
         KEXPECT(!vmm_translate(vmm_kernel_space(), (uptr)areas[cpu], &pa, &pte));
 }
+
+static struct task *ran_here[CPU_MAX];
+static u32 said_on[CPU_MAX];
+
+static void note_task(void *arg)
+{
+    u32 cpu = this_cpu_id();
+
+    (void)arg;
+    ran_here[cpu] = task_current();
+    said_on[cpu] = ran_here[cpu]->running_on; /* interrupts off: it cannot move meanwhile */
+}
+
+/* Each CPU runs its own task, which knows where it runs; the other CPUs, their idle tasks. */
+KTEST(smp_each_cpu_runs_its_own_task)
+{
+    smp_call_all(note_task, NULL);
+    for (u32 cpu = 0; cpu < smp_cpus(); cpu++) {
+        KEXPECT(ran_here[cpu] != NULL);
+        KEXPECT_EQ(said_on[cpu], cpu);
+        for (u32 other = 0; other < cpu; other++)
+            KEXPECT(ran_here[other] != ran_here[cpu]);
+    }
+    for (u32 cpu = 1; cpu < smp_cpus(); cpu++)
+        KEXPECT(ran_here[cpu] == cpus[cpu].idle && ran_here[cpu]->idle);
+}
+
+static void probe_unmapped(void *arg)
+{
+    u64 v;
+
+    (void)arg;
+    (void)probe_read_u64(VMALLOC_BASE, &v); /* the region's first page is never mapped */
+}
+
+/*
+ * A trap expectation belongs to the task that armed it: a fault on another
+ * CPU, in another task, is that task's own, and its fixup handles it.
+ */
+KTEST(smp_trap_expectation_catches_only_its_own_task)
+{
+    struct trap_expectation e;
+    u64 v;
+
+    trap_expect(&e, VEC_PAGE_FAULT, NULL);
+    for (u32 cpu = 1; cpu < smp_cpus(); cpu++)
+        smp_call(cpu, probe_unmapped, NULL);
+    KEXPECT(!e.hit);
+    KEXPECT(!probe_read_u64(VMALLOC_BASE, &v));
+    KEXPECT(e.hit);
+    trap_expect_clear();
+}
