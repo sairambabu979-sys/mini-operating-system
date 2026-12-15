@@ -182,9 +182,10 @@ static u64 prepare_startup(void)
     return low;
 }
 
-static void free_stacks(void *stack, void *const ist[IST_COUNT])
+static void free_stacks(struct task *idle, void *const ist[IST_COUNT])
 {
-    vfree(stack);
+    if (idle)
+        sched_idle_task_free(idle);
     for (int i = 0; i < IST_COUNT; i++)
         vfree(ist[i]);
 }
@@ -197,16 +198,16 @@ static void free_stacks(void *stack, void *const ist[IST_COUNT])
 static void start_cpu(u32 apic, u64 page)
 {
     struct ap_start_data *data = phys_to_virt(page + (u64)(ap_start_data - ap_start));
-    void *stack = vmalloc(KSTACK_SIZE);
+    struct task *idle = sched_idle_task_alloc(ncpus); /* its stack is the CPU's */
     void *ist[IST_COUNT] = {0};
-    bool have_stacks = stack != NULL;
+    bool have_stacks = idle != NULL;
 
     for (int i = 0; i < IST_COUNT; i++) {
         ist[i] = vmalloc(IST_STACK_SIZE);
         have_stacks &= ist[i] != NULL;
     }
     if (!have_stacks) {
-        free_stacks(stack, ist);
+        free_stacks(idle, ist);
         pr_warn("CPU with APIC ID %u: no memory for its stacks; left halted\n", apic);
         return;
     }
@@ -214,7 +215,7 @@ static void start_cpu(u32 apic, u64 page)
     starting.online = false;
     for (int i = 0; i < IST_COUNT; i++)
         starting.ist[i] = (uptr)ist[i] + IST_STACK_SIZE;
-    data->stack = (uptr)stack + KSTACK_SIZE;
+    data->stack = idle->kstack_top;
     data->cpu = ncpus;
 
     lapic_send_init(apic);
@@ -242,7 +243,7 @@ static void start_cpu(u32 apic, u64 page)
     /* Back to waiting for a startup IPI: it must not run on later, in the reused page. */
     lapic_send_init(apic);
     tsc_delay_us(INIT_DELAY_US);
-    free_stacks(stack, ist);
+    free_stacks(idle, ist);
     pr_warn("CPU with APIC ID %u %s; left halted\n", apic,
             error ? error : "did not come online within 200 ms");
 }

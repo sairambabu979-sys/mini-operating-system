@@ -23,6 +23,7 @@
 #include <core/klog.h>
 #include <core/panic.h>
 #include <proc/process.h>
+#include <sched/sched.h>
 
 static const char *const exception_names[VEC_FIRST_IRQ] = {
     [VEC_DIVIDE_ERROR] = "#DE divide error",
@@ -67,7 +68,8 @@ static volatile u64 nmi_count, nmi_reported, nmi_last_rip;
 
 void trap_expect(struct trap_expectation *e, u64 vector, struct kjmp_buf *resume)
 {
-    *e = (struct trap_expectation){.armed = true, .vector = vector, .resume = resume};
+    *e = (struct trap_expectation){
+        .armed = true, .owner = task_current(), .vector = vector, .resume = resume};
     expectation = e;
 }
 
@@ -87,7 +89,7 @@ static bool handle_expected(struct trap_frame *f)
 {
     struct trap_expectation *e = expectation;
 
-    if (!e || !e->armed || e->vector != f->vector)
+    if (!e || !e->armed || e->vector != f->vector || e->owner != task_current())
         return false;
 
     e->armed = false;
