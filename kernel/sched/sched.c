@@ -611,6 +611,7 @@ void sleep_ticks(u64 n)
         }
         t->state = TASK_BLOCKED;
         unlock_sched(flags);
+        might_sleep();
         schedule();
     }
 

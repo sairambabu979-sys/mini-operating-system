@@ -266,6 +266,46 @@ bool vmm_translate(const struct address_space *as, uptr va, u64 *pa, u64 *pte)
     return false;
 }
 
+bool vmm_walk_current(uptr va, struct vmm_walk *out)
+{
+    static const unsigned shifts[] = {39, 30, 21, 12};
+
+    *out = (struct vmm_walk){0};
+    if (!active)
+        return false;
+
+    u64 table = read_cr3() & PTE_ADDR;
+
+    for (int i = 0; i < 4; i++) {
+        u64 *e = (u64 *)phys_to_virt(table);
+        u64 entry = e[(va >> shifts[i]) & 0x1FF];
+
+        out->level[i] = (struct vmm_walk_level){.entry = entry, .table_phys = table};
+        out->levels = i + 1;
+        if (!(entry & PTE_PRESENT))
+            return true;
+        if (i == 1 && (entry & PTE_HUGE)) {
+            out->complete = true;
+            out->huge = true;
+            out->phys = entry & PTE_ADDR & ~(PAGE_SIZE_1G - 1);
+            return true;
+        }
+        if (i == 2 && (entry & PTE_HUGE)) {
+            out->complete = true;
+            out->huge = true;
+            out->phys = entry & PTE_ADDR & ~(PAGE_SIZE_2M - 1);
+            return true;
+        }
+        if (i == 3) {
+            out->complete = true;
+            out->phys = entry & PTE_ADDR;
+            return true;
+        }
+        table = entry & PTE_ADDR;
+    }
+    return true;
+}
+
 struct address_space *vmm_create_user_space(void)
 {
     struct address_space *as = kzalloc(sizeof(*as));

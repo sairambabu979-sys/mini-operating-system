@@ -393,6 +393,15 @@ def parse_tap(lines: list[str]) -> tuple[int | None, list[tuple[bool, int, str]]
     return plan, results
 
 
+# The klog tick prefix, e.g. "[    0.000] ". --expect/--reject patterns are written
+# against the bare kernel lines; strip this prefix before matching them.
+KLOG_TIME_PREFIX = re.compile(r"^\[[ ]*[0-9]+\.[0-9]{3}\] ")
+
+
+def strip_klog_time_prefix(text: str) -> str:
+    return "\n".join(KLOG_TIME_PREFIX.sub("", line) for line in text.split("\n"))
+
+
 def main() -> int:
     if sys.argv[1:] == ["--print-ovmf"]:  # for make run-uefi: the same lookup, as "CODE VARS"
         print(*find_ovmf())
@@ -507,15 +516,16 @@ def main() -> int:
     if status not in (EXIT_SUCCESS, EXIT_FAILURE) and not stopped and stderr.strip():
         problems.append("QEMU stderr: " + stderr.decode("utf-8", errors="replace").strip())
 
+    match_text = strip_klog_time_prefix(text)
     pos = 0
     for pattern in args.expect:
-        m = re.compile(pattern, re.MULTILINE).search(text, pos)
+        m = re.compile(pattern, re.MULTILINE).search(match_text, pos)
         if not m:
             problems.append(f"output does not match /{pattern}/ (after offset {pos})")
             break
         pos = m.end()
     for pattern in args.reject:
-        if m := re.compile(pattern, re.MULTILINE).search(text):
+        if m := re.compile(pattern, re.MULTILINE).search(match_text):
             problems.append(f"output matches rejected /{pattern}/: {m.group(0)!r}")
 
     if not args.expect_panic and not args.no_tap:

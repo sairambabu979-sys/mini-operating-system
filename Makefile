@@ -299,6 +299,21 @@ TRIPLEFAULT_IMG := $(BUILD)/disk-selftest-triplefault.img
 PLANTED_IMG     := $(BUILD)/disk-ktest-planted.img
 TEST_CPUS2_IMG  := $(BUILD)/disk-ktest-cpus2.img
 SMP_PANIC_IMG   := $(BUILD)/disk-selftest-smp-panic.img
+BIG_KERNEL      := $(BUILD)/kernel-big.elf
+BIG_IMG         := $(BUILD)/disk-ktest-big.img
+
+# A kernel ELF padded past 1 MiB: stage 2 then reads the image over
+# several INT 13h chunks, which the normal image (about 520 KiB) does
+# not (see the risk register in docs/PLAN.md).
+$(BIG_KERNEL): $(KERNEL_STRIPPED)
+	@mkdir -p $(@D)
+	$(call msg,PAD,$@)
+	$(Q)$(PYTHON) -c 'import sys; d = open(sys.argv[1], "rb").read(); pad = max(0, (1 << 21) - len(d)); assert len(d) + pad > 1048576; open(sys.argv[2], "wb").write(d + bytes(pad))' $< $@
+
+$(BIG_IMG): $(STAGE1) $(STAGE2) $(BIG_KERNEL) $(INITRD) tools/mkimage.py
+	$(call msg,IMAGE,$@)
+	$(Q)$(PYTHON) tools/mkimage.py --stage1 $(STAGE1) --stage2 $(STAGE2) \
+	  --kernel $(BIG_KERNEL) --initrd $(INITRD) --cmdline "ktest" -o $@
 
 # $(call bios_image,<image>,<command line>): a BIOS disk image of the same kernel.
 define bios_image
@@ -548,7 +563,7 @@ X100 := $(X10)$(X10)$(X10)$(X10)$(X10)$(X10)$(X10)$(X10)$(X10)$(X10)
 qemu-test: $(TEST_IMG) $(TEST_NOAPIC_IMG) $(TEST_NOHPET_IMG) $(TEST_QUIET_IMG) $(TEST_RR_IMG) $(PANIC_IMG) $(DEMO_IMG) $(BENCH_IMG) $(HANG_IMG) \
 	  $(TRIPLEFAULT_IMG) $(PLANTED_IMG) $(UEFI_TEST_IMG) $(UEFI_DEMO_IMG) $(A20_IMGS) $(SHELL_IMG) $(BADINIT_IMG) \
 	  $(NOINITRD_IMG) $(BADINITRD_IMG) \
-	  $(UEFI_SHELL_IMG) $(USB_IMG) $(TEST_CPUS2_IMG) $(SMP_PANIC_IMG)
+	  $(UEFI_SHELL_IMG) $(USB_IMG) $(TEST_CPUS2_IMG) $(SMP_PANIC_IMG) $(BIG_IMG)
 	$(Q)$(PYTHON) tests/qemu/check_runner.py --hang-image $(HANG_IMG) \
 	  --triplefault-image $(TRIPLEFAULT_IMG) --clean-image $(DEMO_IMG) \
 	  --planted-image $(PLANTED_IMG) --panic-image $(BADINIT_IMG) --log-dir $(BUILD)/logs
@@ -657,10 +672,14 @@ qemu-test: $(TEST_IMG) $(TEST_NOAPIC_IMG) $(TEST_NOHPET_IMG) $(TEST_QUIET_IMG) $
 	  --expect 'KERNEL PANIC' \
 	  --expect 'exception 14 \(#PF page fault\), error code 0x2, from kernel mode' \
 	  --expect 'page fault: write hit a non-present page in kernel mode' \
+	  --expect 'page-table walk for 0x80000000:' \
 	  --expect 'CR2 0000000080000000' \
 	  --expect '#0 +0x[0-9a-f]+ selftest_page_fault\+0x' \
 	  --expect '#[0-9]+ +0x[0-9a-f]+ kmain\+0x' \
 	  --expect 'end of panic'
+	@# The same suite with the raw kernel ELF over 1 MiB: the loader's
+	@# chunked INT 13h reads are then exercised end to end.
+	$(Q)$(PYTHON) tests/qemu/run_tests.py --image $(BIG_IMG) --log-dir $(BUILD)/logs --log-suffix bigkernel --skips 8
 	$(Q)$(PYTHON) tests/qemu/run_tests.py --image $(DEMO_IMG) --log-dir $(BUILD)/logs --no-tap \
 	  --expect 'init: pid [0-9]+, starting 11 programs' \
 	  --expect 'init: all children reaped, 0 unexpected' \

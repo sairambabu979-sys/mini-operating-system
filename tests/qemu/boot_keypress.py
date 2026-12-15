@@ -70,9 +70,11 @@ def main() -> int:
         problems.append("never saw the irq line to press the key at")
     if status != EXIT_SUCCESS:
         problems.append(f"QEMU exited with {status}, want {EXIT_SUCCESS}")
-    if not re.search(r"^input: PS/2 keyboard on IRQ 1", text, re.M):
+    # klog() prefixes lines with "[ ss.sss] " once the tick is running.
+    klog = r"(?:\[[ ]*[0-9]+\.[0-9]{3}\] )?"
+    if not re.search(r"^" + klog + r"input: PS/2 keyboard on IRQ 1", text, re.M):
         problems.append("no 'input: PS/2 keyboard on IRQ 1' line")
-    for line in re.findall(r"^WARNING: (?:i8042|input): .*$", text, re.M):
+    for line in re.findall(r"^" + klog + r"WARNING: (?:i8042|input): .*$", text, re.M):
         problems.append(f"rejected line: {line}")
     if problems:
         print(f"FAIL {args.image.name} with a key pressed during boot (log: {log})")

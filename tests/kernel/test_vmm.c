@@ -659,3 +659,30 @@ KTEST(vmm_cow_fork_rolls_back_on_out_of_memory)
     vmm_destroy_user_space(parent); /* frees the frame the parent still maps */
     KEXPECT_EQ(pmm_verify(&why), 0);
 }
+
+KTEST(vmm_walk_reports_the_active_mappings)
+{
+    struct vmm_walk w;
+    uptr va = (uptr)&vmm_walk_current;
+
+    KEXPECT(vmm_walk_current(va, &w));
+    KEXPECT(w.complete);
+    KEXPECT(!w.huge); /* the image is mapped with 4 KiB pages */
+    KEXPECT_EQ(w.levels, 4);
+    KEXPECT_EQ(w.phys, (va - KERNEL_VMA) & PTE_ADDR);
+    KEXPECT_EQ(w.level[3].entry & PTE_USER, 0);
+
+    /* A user address the kernel's own space does not map stops at the PML4. */
+    KEXPECT(vmm_walk_current(0, &w));
+    KEXPECT(!w.complete);
+    KEXPECT_EQ(w.levels, 1);
+    KEXPECT_EQ(w.level[0].entry & PTE_PRESENT, 0);
+
+    /* The direct map is mapped with 2 MiB (or 1 GiB) pages where aligned. */
+    u64 phys = ((uptr)&vmm_walk_current - KERNEL_VMA) & PTE_ADDR;
+    u64 base2m = (phys + PAGE_SIZE_2M) & ~(PAGE_SIZE_2M - 1); /* next 2 MiB boundary: inside RAM */
+
+    KEXPECT(vmm_walk_current((uptr)phys_to_virt(base2m), &w));
+    KEXPECT(w.complete);
+    KEXPECT(w.huge);
+}

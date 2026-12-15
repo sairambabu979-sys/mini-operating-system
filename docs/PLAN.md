@@ -462,10 +462,10 @@ M6 carry most of the schedule risk.
 1. LAPIC timer (PIT-calibrated) + IOAPIC via ACPI MADT (done, HPET-calibrated; see §11)
 2. Priority scheduling / MLFQ, with latency benchmarks against RR (done; see §11)
 3. SMP bring-up (INIT-SIPI-SIPI, per-CPU run queues, real spinlocks) (done, in five parts; see §11)
-4. Copy-on-write `fork()`
+4. Copy-on-write `fork()` (done; see §11)
 5. initrd + a minimal VFS, so programs no longer need embedding (done, read-only; see §11)
 6. UEFI loader producing the same `boot_info` (done; see §11)
-7. KASLR for the kernel image
+7. KASLR for the kernel image (not built yet)
 
 ---
 
@@ -531,12 +531,7 @@ or something the implementation taught us.
 | klog ring buffer | Built after v1.0, with the screen console: a 16 KiB ring that the screen is fed from (it replays the boot) and that `console_log_read()` exposes. |
 | kmalloc redzones | Built after v1.0: debug builds put >= 8 guard bytes and a hidden size after every small object; `kfree()` reports overflows with the offending offset. |
 | gdb helpers (`ptwalk`, `tasks`) | Built after v1.0 as `minios-tasks` and `minios-ptwalk` (`tools/gdb/minios.py`), tested against a live kernel by `make gdb-test`. |
-| ADR files in `docs/adr/` | Not written. Rationale lives in §2 and the design docs. |
 | VGA text as a mirror of serial (§1, §5.2) | Not in v1.0. Built after v1.0 as the screen console (below), which also draws on UEFI framebuffers. |
-| klog tick timestamps (§5.2) | Not built: messages carry a level tag only. |
-| A page-table walk in `#PF` panics (§5.3) | Not built. The panic decodes CR2 and the error bits; `minios-ptwalk` (gdb) walks the tables of a live kernel. |
-| `might_sleep()` (§5.6) | Not built. `schedule()` panics when called while atomic or from an IRQ handler instead. |
-| A kernel image larger than 1 MiB to test INT 13h chunking (§9) | Not done. The stripped kernel is about 520 KiB in debug and 330 KiB in release, and nothing pads it. Loads do span many 32 KiB chunks. |
 | A KTEST that spawns and reaps 10k threads (§9) | Scaled down: 200 threads after a 200-thread warm-up round, and 40 processes, each run required to give back every frame. |
 | `-mno-red-zone` checked in CI | Done differently: the Makefile refuses to build without `-mno-red-zone`, `-mgeneral-regs-only` and `-mcmodel=kernel`, and `check_kernel.py` rejects vector registers in the binary. |
 
@@ -597,6 +592,19 @@ or something the implementation taught us.
 | Item | Notes |
 |------|-------|
 | SMP (stretch goal 3) | Built in five PRs, each leaving the suite green. Per-CPU state through GS and spinlocks that spin, record their holder and name it in a panic after 2 s; every CPU the MADT lists started one at a time, through startup code below 1 MiB, set up as the boot CPU is, x2APIC included (`cpus=N` caps them); TLB shootdowns before freed kernel memory is reused; the scheduler on every CPU, with one run queue under one lock, woken tasks sent to idle CPUs or preempting the lowest-ranked task by IPI, and pinning; a panic that stops every other CPU first. The design meant to audit each test that assumed one CPU; instead the kernel tests pin themselves to CPU 0 and new tasks inherit their creator's pin, so they keep the properties they were written for, and only the boot CPU draws the screen. `make test` runs the suite under `-smp 2` and `-smp 4`, the init demo across CPUs, and CI's `kvm` job all of it on four real CPUs. See [design/smp.md](design/smp.md). |
+
+**Built after v1.9.0** (released as v1.10.0)
+
+| Item | Notes |
+|------|-------|
+| Copy-on-write `fork()` and `exec()` (stretch goal 4) | Two PRs. `fork()` shares the address spaces copy-on-write (writable pages get the software `PTE_SW_COW` bit in both spaces, PMM refcounts keep a frame until the last unref), clones every fd with a reference, copies the FPU state and returns through a copy of the syscall trap frame; `exec()` builds a fresh image and argv, keeps pid, parent, fds and FPU state, and a failure leaves the caller on its old image. `spawn()` and `exec()` share argument copying and start-frame building. |
+| klog tick timestamps (§5.2) | `klog()` prefixes each message with `[ss.sss]` once the tick is running (time_init calls `klog_start_time()`); before that there is no time yet. The qemu-test `--expect`/`--reject` matching strips that prefix, so the patterns stay written against the bare lines. |
+| A page-table walk in `#PF` panics (§5.3) | `vmm_walk_current()` walks the active CR3 for the faulting address, and the panic prints each level's entry and the leaf frame (4 KiB, 2 MiB or 1 GiB). The `#PF` selftest runs after the kernel's page tables are active, so its output shows the walk. |
+| `might_sleep()` (§5.6) | Debug builds panic from an IRQ handler, while preemption is disabled, or with interrupts off; it is called at the top of the sleep paths (`sleep_ticks()`, and `wait_event()` before it yields). |
+| A kernel image larger than 1 MiB to test INT 13h chunking (§9) | `make qemu-test` builds a padded kernel (`build/<config>/kernel-big.elf`) into `disk-ktest-big.img`, so the BIOS loader's chunked reads are exercised end to end; the ordinary images are about 520 KiB. |
+| ADR files in `docs/adr/` | Nine records (0001-0009) capture the decisions in §2 and the notable deviations. |
+| PMM frame refcount tests | `tests/kernel/test_pmm.c` covers sharing an order-0 frame with `pmm_page_ref()`/`pmm_page_unref()`, and the free/unref misuse panics. |
+| KVM benchmark numbers | The KVM bench (4 vCPUs) gives: pmm alloc+free 71 cycles/29 ns; kmalloc+kfree 69 cycles/28 ns; context switch 109 cycles/44 ns; syscall round trip 111 cycles; wakeup latency of 4 busy threads 6 µs median/12 µs max; cross-CPU wakeup 19 µs median/57 µs max; IPI 69,277 cycles/28,328 ns; `sched_lock` 154,545 waits in 1,610,459 switches at ~3,770 ns each; round-robin wakeup 38,007 µs median/max. `sched_lock` contention is real but far below TCG (88.7% of switches), so per-CPU run queues remain deferred. |
 
 **Learned the hard way** (each one is now covered by a test or a check)
 

@@ -277,6 +277,7 @@ void time_init(void)
         start_pit_tick();
     }
 
+    klog_start_time(); /* from here on, messages can say when they happened */
     pr_info("tick: %s at %u Hz (%llu ns/tick); TSC %llu.%03llu MHz; calibrated against the %s\n",
             tick_source == TICK_LAPIC ? "local APIC timer" : "PIT", TIMER_HZ,
             (unsigned long long)ns_per_tick, (unsigned long long)(tsc_freq_khz / 1000),

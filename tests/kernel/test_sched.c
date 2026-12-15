@@ -455,6 +455,33 @@ KTEST(schedule_while_atomic_is_caught)
     KEXPECT(e.hit);
 }
 
+KTEST(might_sleep_is_caught_in_atomic_context)
+{
+#ifdef CONFIG_DEBUG
+    struct kjmp_buf jb;
+    struct panic_expectation e;
+
+    preempt_disable();
+    panic_expect(&e, &jb);
+    if (ksetjmp(&jb) == 0)
+        might_sleep();
+    panic_expect_clear();
+    preempt_enable_no_resched();
+    KEXPECT(e.hit);
+
+    irqflags_t flags = arch_irq_save();
+
+    panic_expect(&e, &jb);
+    if (ksetjmp(&jb) == 0)
+        might_sleep();
+    panic_expect_clear();
+    arch_irq_restore(flags);
+    KEXPECT(e.hit);
+#endif
+
+    might_sleep(); /* task context: no panic (and a no-op in release builds) */
+}
+
 static int nop_thread(void *arg)
 {
     (void)arg;
