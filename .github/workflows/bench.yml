@@ -50,8 +50,12 @@ jobs:
             clang lld llvm nasm gcc make python3 qemu-system-x86
       - name: Bench under KVM
         run: |
-          make -j"$(nproc)" CONFIG=${{ inputs.config }} bench \
+          set -o pipefail
+          config=${{ inputs.config || 'release' }}
+          make -j"$(nproc)" CONFIG="$config" bench \
             QEMU_EXTRA="-enable-kvm -cpu host" 2>&1 | tee bench.log
+          grep -q 'bench: context switch' bench.log
+          grep -q 'bench: sched_lock under load' bench.log
       - name: Upload bench log
         if: always()
         uses: actions/upload-artifact@v6
