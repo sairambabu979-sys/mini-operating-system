@@ -10,10 +10,12 @@ from an ELF program in the initrd, `bin/NAME` (`user_image_find()`;
 [boot.md](boot.md#the-initrd) has how the initrd arrives). The kernel
 reads the program in place, as the initrd is never freed. Programs read
 the initrd's files themselves through `open`, `read`, `close` and
-`readdir` (below); `spawn(name, args)` creates a process from a program,
-as `posix_spawn` would, rather than via fork/exec. With no usable
-initrd there is no `init`, and the kernel panics saying so. The program starts as `main(argc, argv)`, `argv[0]` its name:
-the kernel copies the strings to the top of the new stack with the
+`readdir` (below). `spawn(name, args)` creates a process from a program
+directly, as `posix_spawn` would; `fork()` and `exec()` are also
+available, and `spawn` is how the shell starts a command without forking
+itself first. With no usable initrd there is no `init`, and the kernel
+panics saying so. The program starts as `main(argc, argv)`, `argv[0]` its
+name: the kernel copies the strings to the top of the new stack with the
 NULL-terminated vector below them, leaves RSP 16-byte aligned below both,
 and passes argc in RDI and argv in RSI, which `crt0` hands on to `main`.
 
@@ -39,13 +41,19 @@ through user mappings, so SMAP stays on during loading and read-only user
 text really is read-only.
 
 **Address spaces.** A new PML4 copies the kernel half (entries 256–511,
-frozen at boot) and starts with an empty user half. Tearing one down frees
-every user frame and every user page table. That happens when the process
-exits, not when it is reaped: `task_exit()` detaches the space, switches
-the task onto the kernel's page tables, and only then frees it, so the
-space is never active while it is destroyed. The FPU area goes at the same
-time. A zombie keeps only its task struct and kernel stack, so a parent
-that never calls `wait` does not pin its children's memory.
+frozen at boot) and starts with an empty user half. `fork()` does not
+copy the user frames: it copies the page tables, marks every writable
+leaf read-only with the software `PTE_SW_COW` bit in both spaces, and
+has both hold a reference to the frame ([memory.md](memory.md#page-tables-vmm)).
+A write to a COW page faults, the kernel gives the writer a private copy,
+and the instruction retries. Read-only pages (text, rodata) are shared
+with no copying at all. Tearing a space down drops its references, so a
+frame goes when the last space using it does. That happens when the
+process exits, not when it is reaped: `task_exit()` detaches the space,
+switches the task onto the kernel's page tables, and only then frees it,
+so the space is never active while it is destroyed. The FPU area goes at
+the same time. A zombie keeps only its task struct and kernel stack, so a
+parent that never calls `wait` does not pin its children's memory.
 
 ## Entering and leaving ring 3
 
@@ -136,6 +144,8 @@ outcome and documents why.
 | 12 | `fstat(fd, struct stat *out)` | what an open fd is: `type` `STAT_FILE` (an initrd or `/tmp` file; `size` its size now), `STAT_CONSOLE` (`size` 0) or `STAT_PIPE` (either end; `size` the bytes waiting). `-EBADF`, then `-EFAULT` unless `out` is writable |
 | 13 | `pipe(int fds[2])` | a new pipe: `fds[0]` its read end and `fds[1]` its write end, at the two lowest free fds from 3. `-EFAULT` unless both ints are writable (probed, contents kept, before anything is made), `-EMFILE` with fewer than two fds free, `-ENOMEM` |
 | 14 | `unlink(path)` | removes a `/tmp` file's name. The path (`-EFAULT`, `-ENAMETOOLONG`), then the lookup (`-EINVAL`, `-ENOENT`, `-ENOTDIR`), then `-EISDIR` for a directory (`/tmp`, `/`, `/bin`), `-EROFS` for an initrd file. The file goes when its last fd closes |
+| 15 | `fork()` | 0 in the child, its pid in the parent. The child gets a COW copy of the address space, a reference to every open fd, a copy of the FPU state and the parent's registers at the syscall, with RAX = 0; it is a child of the caller like `spawn`'s. `-EAGAIN` at `TASK_MAX`, `-ENOMEM` |
+| 16 | `exec(name, args)` | replaces the image with `bin/NAME`, `argv[0]` the name and `args` after it, exactly as `spawn` would build them; the pid, parent, open fds and FPU state stay. The name and arguments are copied and the new image is built before the old one is touched, so every error (`-EFAULT`, `-ENAMETOOLONG`, `-ENOENT`, `-ENOEXEC`, `-EINVAL`, `-ENOMEM`, `-E2BIG`) leaves the caller running its old image. On success it does not return |
 
 **Files.** Two file systems: the initrd, read-only, and `/tmp`, files
 in RAM (below). A path is
@@ -183,13 +193,15 @@ Each process has a table of 11 fds in its task. 0-2 are its standard
 input, output and error: for `init`, the console's input and its output
 twice; for a child, what `spawn` named, or else its parent's own 0-2.
 They cannot be closed. 3-10 (`FILES_MAX` from `FD_FIRST`) are the files
-it opened, and a new process has none of those. Every fd closes when
-the process exits, however it ends: `task_exit()` drops each reference
-before it frees the address space. A process is single-threaded and only
-it changes its own table, so the table needs no lock; a file's count is
-atomic, as processes share it, and a read of an initrd file runs with
-preemption off from reading the position to moving it, so two processes
-reading one file never both read from the same place.
+it opened, and a new `spawn`ed process has none of those, while `fork`'s
+child gets a reference to every fd the parent has open, 0-2 included;
+`exec` keeps the table as it is. Every fd closes when the process exits,
+however it ends: `task_exit()` drops each reference before it frees the
+address space. A process is single-threaded and only it changes its own
+table, so the table needs no lock; a file's count is atomic, as
+processes share it, and a read of an initrd file runs with preemption off
+from reading the position to moving it, so two processes reading one file
+never both read from the same place.
 
 The console has no end of its own, so a program that reads standard
 input to its end (`cat` with no arguments) goes through `stdin_read()`
@@ -242,6 +254,15 @@ inheriting fd 0 after the parent closed it, the console's input and
 output swapped, and one killed by a fault with a closed fd among open ones. The kernel
 test around it checks that no file outlives the processes.
 
+`forktest` exercises `fork()` and `exec()` from ring 3: a child's first
+write to each kind of page, the parent's own COW write, a pipe's fds
+crossing the fork, two children sharing the parent's frames at once, a
+faulting child, `exec` with new arguments and with an inherited fd, and a
+failed `exec` that must leave the old image intact. The kernel tests run
+each mode and check that the frames, files and pipes all come back. Its
+`exec` target is the same program with `writefd N`, which proves that the
+new image kept the fd table and the pid.
+
 **User memory** is reached only through `copy_from_user`, `copy_to_user`
 and `strncpy_from_user`. Each checks that the whole range lies below
 `USER_TOP`, which rejects kernel pointers and wrapping lengths. Each also
@@ -292,7 +313,9 @@ The kernel never uses FPU registers, so state is switched eagerly and only
 for tasks that own an FXSAVE area (processes): save on switch-out, restore
 on switch-in. The `fpu` test fills all 16 XMM registers with a
 per-process pattern in assembly, then yields 300 times while two other
-instances do the same, and checks that every register survived.
+instances do the same, and checks that every register survived. `fork()`
+saves the live state into the child's FXSAVE area, so both sides start
+with the parent's registers; `exec()` leaves the area alone.
 
 Every process starts from one template, saved by `fpu_init()` after
 `fninit` and `MXCSR = 0x1F80` (all SSE exceptions masked). `fninit` resets

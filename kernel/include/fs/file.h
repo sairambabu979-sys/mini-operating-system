@@ -94,6 +94,12 @@ int fd_close(u64 fd);
  */
 void fd_set_std(struct task *t, struct file *const *std);
 
+/*
+ * Gives `dst`, which has no open files yet, a reference to every file
+ * `src` has open: fork()'s fd table. Cannot fail.
+ */
+void fd_clone_all(struct task *dst, const struct task *src);
+
 /* Closes every fd of t (at exit: t is the current task). */
 void fd_close_all(struct task *t);
 

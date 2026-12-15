@@ -97,18 +97,15 @@ static int std_from_user(struct file *std[FD_FIRST], u64 user_stdio)
 }
 
 /*
- * spawn(name, args, stdio): the name first (-EFAULT, -ENAMETOOLONG), then
- * each argument pointer and string in turn (-EFAULT, or -E2BIG past either
- * limit), then stdio (-EFAULT, -EBADF), all before anything is created.
+ * The name and arguments of spawn() and exec(), copied in: the name first
+ * (-EFAULT, -ENAMETOOLONG), then each argument pointer and string in turn
+ * (-EFAULT, or -E2BIG past either limit). Nothing is created yet.
  */
-static s64 sys_spawn(u64 user_name, u64 user_args, u64 user_stdio)
+static int args_from_user(char name[NAME_MAX], struct spawn_args *args, u64 user_name,
+                          u64 user_args)
 {
-    char name[NAME_MAX];
-    struct spawn_args args = {0};
-    struct file *std[FD_FIRST];
-    int len;
+    int len = strncpy_from_user(name, (const char *)user_name, NAME_MAX);
 
-    len = strncpy_from_user(name, (const char *)user_name, sizeof(name));
     if (len < 0)
         return len;
     for (usize i = 0; user_args; i++) {
@@ -118,21 +115,52 @@ static s64 sys_spawn(u64 user_name, u64 user_args, u64 user_stdio)
             return -EFAULT;
         if (!arg)
             break;
-        if (args.argc == SPAWN_ARGS_MAX)
+        if (args->argc == SPAWN_ARGS_MAX)
             return -E2BIG;
-        len = strncpy_from_user(args.strings + args.len, (const char *)arg,
-                                sizeof(args.strings) - args.len);
+        len = strncpy_from_user(args->strings + args->len, (const char *)arg,
+                                sizeof(args->strings) - args->len);
         if (len == -ENAMETOOLONG)
             return -E2BIG;
         if (len < 0)
             return len;
-        args.len += (usize)len + 1;
-        args.argc++;
+        args->len += (usize)len + 1;
+        args->argc++;
     }
+    return 0;
+}
+
+/*
+ * spawn(name, args, stdio): the name and arguments, then stdio (-EFAULT,
+ * -EBADF), all before anything is created.
+ */
+static s64 sys_spawn(u64 user_name, u64 user_args, u64 user_stdio)
+{
+    char name[NAME_MAX];
+    struct spawn_args args = {0};
+    struct file *std[FD_FIRST];
+    int len = args_from_user(name, &args, user_name, user_args);
+
+    if (len < 0)
+        return len;
     len = std_from_user(std, user_stdio);
     if (len < 0)
         return len;
     return process_spawn_args(name, &args, std);
+}
+
+/*
+ * fork() has no arguments; exec(name, args) takes spawn()'s first two and
+ * rewrites the syscall's own trap frame to enter the new program.
+ */
+static s64 sys_exec(u64 user_name, u64 user_args, struct trap_frame *frame)
+{
+    char name[NAME_MAX];
+    struct spawn_args args = {0};
+    int len = args_from_user(name, &args, user_name, user_args);
+
+    if (len < 0)
+        return len;
+    return process_exec(name, &args, frame);
 }
 
 static s64 sys_wait(u64 pid, u64 user_status, u64 a2)
@@ -309,6 +337,15 @@ void syscall_dispatch(struct trap_frame *f)
 {
     u64 nr = f->rax;
 
+    /* These two need the frame itself: fork copies it, exec rewrites it. */
+    if (nr == SYS_FORK) {
+        f->rax = (u64)process_fork(f);
+        return;
+    }
+    if (nr == SYS_EXEC) {
+        f->rax = (u64)sys_exec(f->rdi, f->rsi, f);
+        return;
+    }
     if (nr >= SYS_COUNT || !syscall_table[nr]) {
         f->rax = (u64)-ENOSYS;
         return;

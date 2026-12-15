@@ -231,6 +231,14 @@ void fd_set_std(struct task *t, struct file *const *std)
     }
 }
 
+void fd_clone_all(struct task *dst, const struct task *src)
+{
+    for (usize fd = 0; fd < ARRAY_SIZE(src->fds); fd++) {
+        if (src->fds[fd])
+            dst->fds[fd] = file_get(src->fds[fd]);
+    }
+}
+
 void fd_close_all(struct task *t)
 {
     for (usize fd = 0; fd < ARRAY_SIZE(t->fds); fd++) {

@@ -1040,3 +1040,86 @@ KTEST(shell_closes_redirected_files)
     KEXPECT_EQ(vfs_tmp_files(), 0);
     KEXPECT_EQ(file_count(), files);
 }
+
+/* Runs forktest's mode; the program itself prints every wrong answer. */
+static int run_forktest(const char *mode)
+{
+    struct spawn_args args = {0};
+
+    KEXPECT_EQ(spawn_args_add(&args, mode), 0);
+    return run_args("forktest", &args);
+}
+
+/* The child of fork() gets 0 and a private copy of every writable page. */
+KTEST(fork_copies_the_memory_image_on_write)
+{
+    KEXPECT_EQ(run_forktest("basic"), 0);
+}
+
+/* fork()'s child starts with the parent's open files, each with its own reference. */
+KTEST(fork_inherits_open_files)
+{
+    u32 files = file_count(), pipes = pipe_count();
+
+    KEXPECT_EQ(run_forktest("pipe"), 0);
+    KEXPECT_EQ(file_count(), files);
+    KEXPECT_EQ(pipe_count(), pipes);
+}
+
+/* Two frames shared by three address spaces: the last reference frees it. */
+KTEST(fork_shares_frames_with_several_children)
+{
+    u32 files = file_count(), pipes = pipe_count();
+
+    KEXPECT_EQ(run_forktest("multi"), 0);
+    KEXPECT_EQ(file_count(), files);
+    KEXPECT_EQ(pipe_count(), pipes);
+}
+
+/* A child's fault is the child's: the parent's shared pages are untouched. */
+KTEST(fork_child_fault_kills_only_the_child)
+{
+    KEXPECT_EQ(run_forktest("fault"), 0);
+}
+
+/* exec() builds the new image and its argv before discarding the old one. */
+KTEST(exec_replaces_the_image_and_keeps_arguments)
+{
+    KEXPECT_EQ(run_forktest("execargv"), 0);
+    KEXPECT(log_has("argcheck: [argcheck] [one] [two]\n"));
+}
+
+/* exec() changes neither the pid nor the open files, even across a fork(). */
+KTEST(exec_keeps_the_pid_and_open_files)
+{
+    u32 files = file_count();
+
+    KEXPECT_EQ(run_forktest("execfd"), 0);
+    KEXPECT(log_has("forktest: execfd ok\n"));
+    KEXPECT_EQ(file_count(), files);
+}
+
+/* A failed exec() must leave the caller exactly as it was. */
+KTEST(exec_failure_leaves_the_old_image_intact)
+{
+    KEXPECT_EQ(run_forktest("execfail"), 0);
+}
+
+/* fork(), exec() and the COW frames come back to the last frame. */
+KTEST(fork_and_exec_return_all_memory)
+{
+    struct pmm_stats p0, p1;
+    struct kmalloc_stats k0, k1;
+    u32 files = file_count(), pipes = pipe_count();
+
+    KEXPECT_EQ(run("forktest"), 0); /* every mode, to warm up too */
+    pmm_get_stats(&p0);
+    kmalloc_get_stats(&k0);
+    KEXPECT_EQ(run("forktest"), 0);
+    pmm_get_stats(&p1);
+    kmalloc_get_stats(&k1);
+    KEXPECT_EQ(p1.free_frames, p0.free_frames);
+    KEXPECT_EQ(k1.small_live, k0.small_live);
+    KEXPECT_EQ(file_count(), files);
+    KEXPECT_EQ(pipe_count(), pipes);
+}

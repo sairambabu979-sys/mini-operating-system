@@ -6,6 +6,7 @@
 
 #include <arch/cpu.h>
 #include <arch/fpu.h>
+#include <arch/irqflags.h>
 #include <arch/paging.h>
 #include <arch/segments.h>
 #include <core/klog.h>
@@ -122,15 +123,36 @@ int spawn_args_add(struct spawn_args *a, const char *arg)
 struct start_args {
     int argc;
     usize len;
+    struct trap_frame frame;
     char strings[TASK_NAME_MAX + SPAWN_ARGS_SIZE];
 };
 
+/* Writes into `as` through the direct map; the pages must already be mapped writable. */
+static int write_user_as(struct address_space *as, uptr va, const void *src, usize len)
+{
+    const u8 *s = src;
+
+    while (len) {
+        u64 pa, pte;
+
+        if (!vmm_translate(as, va, &pa, &pte) || !(pte & PTE_WRITE))
+            return -EFAULT;
+        usize n = MIN(len, PAGE_SIZE_4K - (va & (PAGE_SIZE_4K - 1)));
+
+        memcpy(phys_to_virt(pa), s, n);
+        va += n;
+        s += n;
+        len -= n;
+    }
+    return 0;
+}
+
 /*
- * Puts argv at the top of the user stack, which is this task's own by
- * now: the strings, then the vector below them, NULL-terminated. RSP
- * ends 16-byte aligned below both, as the SysV ABI wants at _start.
+ * Puts argv at the top of `as`'s stack: the strings, then the vector below
+ * them, NULL-terminated. RSP ends 16-byte aligned below both, as the SysV
+ * ABI wants at _start. Fills sa->frame for the first return to ring 3.
  */
-static void push_args(struct trap_frame *frame, const struct start_args *sa)
+static int build_start_frame(struct address_space *as, struct start_args *sa, uptr entry)
 {
     u64 argv[1 + SPAWN_ARGS_MAX + 1];
     uptr strings = USER_STACK_TOP - sa->len;
@@ -142,28 +164,27 @@ static void push_args(struct trap_frame *frame, const struct start_args *sa)
         off += strlen(sa->strings + off) + 1;
     }
     argv[sa->argc] = 0;
-    if (copy_to_user((void *)strings, sa->strings, sa->len) != 0 ||
-        copy_to_user((void *)vec, argv, (usize)(sa->argc + 1) * sizeof(u64)) != 0)
-        panic("cannot write argv to a new process's own stack");
-    frame->rdi = (u64)sa->argc;
-    frame->rsi = vec;
-    frame->rsp = vec & ~(uptr)15;
+    if (write_user_as(as, strings, sa->strings, sa->len) != 0 ||
+        write_user_as(as, vec, argv, (usize)(sa->argc + 1) * sizeof(u64)) != 0)
+        return -EFAULT;
+    memset(&sa->frame, 0, sizeof(sa->frame));
+    sa->frame.rip = entry;
+    sa->frame.cs = GDT_USER_CODE | RPL_USER;
+    sa->frame.ss = GDT_USER_DATA | RPL_USER;
+    sa->frame.rflags = RFLAGS_IF | RFLAGS_RESERVED;
+    sa->frame.rdi = (u64)sa->argc;
+    sa->frame.rsi = vec;
+    sa->frame.rsp = vec & ~(uptr)15;
+    return 0;
 }
 
-/* Kernel-side start of every process: argv onto the stack, then ring 3 at the ELF entry. */
+/* Kernel-side start of every process: the frame built before it was admitted. */
 static int process_start(void *arg)
 {
-    struct task *self = task_current();
     struct start_args *sa = arg;
-    struct trap_frame frame;
+    struct trap_frame frame = sa->frame;
 
-    memset(&frame, 0, sizeof(frame));
-    push_args(&frame, sa);
     kfree(sa);
-    frame.rip = self->user_entry;
-    frame.cs = GDT_USER_CODE | RPL_USER;
-    frame.ss = GDT_USER_DATA | RPL_USER;
-    frame.rflags = RFLAGS_IF | RFLAGS_RESERVED;
     enter_user(&frame);
 }
 
@@ -215,6 +236,8 @@ int process_spawn_args(const char *name, const struct spawn_args *args, struct f
     err = load_segments(t->as, &elf, img->data);
     if (!err)
         err = map_user_stack(t->as);
+    if (!err)
+        err = build_start_frame(t->as, sa, elf.entry);
     if (err) {
         sched_task_discard(t); /* frees the partially built address space too */
         kfree(sa);
@@ -224,6 +247,119 @@ int process_spawn_args(const char *name, const struct spawn_args *args, struct f
     fd_set_std(t, std); /* last: no failure path above has files to drop */
     sched_admit(t, 0);
     return t->pid;
+}
+
+struct fork_args {
+    struct trap_frame frame;
+};
+
+/* The child of fork(): return to ring 3 with the parent's frame and RAX = 0. */
+static int process_fork_start(void *arg)
+{
+    struct fork_args *fa = arg;
+    struct trap_frame frame = fa->frame;
+
+    kfree(fa);
+    enter_user(&frame);
+}
+
+int process_fork(const struct trap_frame *parent_frame)
+{
+    struct task *self = task_current();
+    int err;
+
+    BUG_ON(!self->as || !self->fpu_state); /* fork is only a user process's syscall */
+    struct fork_args *fa = kmalloc(sizeof(*fa));
+
+    if (!fa)
+        return -ENOMEM;
+    fa->frame = *parent_frame;
+    fa->frame.rax = 0; /* the child's fork() returns 0 */
+
+    struct task *t = sched_task_alloc(process_fork_start, fa, self->name, &err);
+
+    if (!t) {
+        kfree(fa);
+        return err;
+    }
+    t->as = vmm_fork_user_space(self->as);
+    t->fpu_state = fpu_state_alloc();
+    if (!t->as || !t->fpu_state) {
+        sched_task_discard(t);
+        kfree(fa);
+        return -ENOMEM;
+    }
+    fpu_save(t->fpu_state); /* the live registers, which fork() copies */
+    fd_clone_all(t, self);
+    sched_admit(t, 0);
+    return t->pid;
+}
+
+int process_exec(const char *name, const struct spawn_args *args, struct trap_frame *frame)
+{
+    struct user_image image;
+    struct elf_image elf;
+    int err;
+
+    if (strlen(name) >= TASK_NAME_MAX)
+        return -ENAMETOOLONG;
+    if (!user_image_find(name, &image))
+        return -ENOENT;
+    err = elf_parse(image.data, image.size, USER_MIN, USER_TOP, &elf);
+    if (err)
+        return err;
+
+    struct start_args *sa = kmalloc(sizeof(*sa));
+
+    if (!sa)
+        return -ENOMEM;
+    sa->argc = 1 + (args ? args->argc : 0);
+    sa->len = strlen(name) + 1;
+    memcpy(sa->strings, name, sa->len);
+    if (args) {
+        memcpy(sa->strings + sa->len, args->strings, args->len);
+        sa->len += args->len;
+    }
+
+    /*
+     * Build the replacement completely before touching the old image: a
+     * failed exec must leave the calling process exactly as it was.
+     */
+    struct address_space *as = vmm_create_user_space();
+
+    if (!as) {
+        kfree(sa);
+        return -ENOMEM;
+    }
+    err = load_segments(as, &elf, image.data);
+    if (!err)
+        err = map_user_stack(as);
+    if (!err)
+        err = build_start_frame(as, sa, elf.entry);
+    if (err) {
+        vmm_destroy_user_space(as);
+        kfree(sa);
+        return err;
+    }
+
+    struct task *self = task_current();
+    struct address_space *old = self->as;
+    struct trap_frame new_frame = sa->frame;
+
+    BUG_ON(!old);
+    kfree(sa);
+
+    /* Switch first, then free: vmm_destroy_user_space() must not run on CR3. */
+    irqflags_t irq = arch_irq_save();
+    self->as = as;
+    self->user_entry = elf.entry;
+    write_cr3(as->pml4_phys);
+    arch_irq_restore(irq);
+
+    vmm_destroy_user_space(old);
+    *frame = new_frame;
+    frame->rax = 0;
+    return 0;
 }
 
 __noreturn void process_kill_on_fault(const struct trap_frame *f)

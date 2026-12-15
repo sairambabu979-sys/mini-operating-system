@@ -25,6 +25,8 @@
 #define SYS_FSTAT  12 /* fstat(int fd, struct stat *out) -> 0 */
 #define SYS_PIPE   13 /* pipe(int fds[2]) -> 0: fds[0] the read end, fds[1] the write end */
 #define SYS_UNLINK 14 /* unlink(const char *path) -> 0 */
+#define SYS_FORK   15 /* fork() -> 0 in the child, its pid in the parent */
+#define SYS_EXEC   16 /* exec(const char *name, const char *const *args) -> new image */
 
 /*
  * spawn()'s arguments: `args` is NULL or a NULL-terminated list of at most
@@ -149,7 +151,7 @@ struct stat {
     unsigned int reserved; /* 0 */
 };
 
-#define SYS_COUNT 15
+#define SYS_COUNT 17
 
 /* Exit status of a process killed by CPU exception `vector`. */
 #define EXIT_STATUS_FAULT(vector) (128 + (vector))
