@@ -300,11 +300,142 @@ static void free_user_table(u64 phys, int level)
             continue;
         BUG_ON(e & PTE_HUGE); /* user mappings are always 4 KiB */
         if (level == 1)
-            pmm_free_page(e & PTE_ADDR); /* a user frame, owned by this space */
+            pmm_page_unref(e & PTE_ADDR); /* a user frame, possibly shared copy-on-write */
         else
             free_user_table(e & PTE_ADDR, level - 1);
     }
     pmm_free_page(phys);
+}
+
+/* Copies one user-half table at `level` (3 = PDPT ... 1 = PT), sharing its frames. */
+static u64 clone_user_table(u64 src_phys, int level)
+{
+    u64 dst_phys = alloc_table();
+
+    if (dst_phys == 0)
+        return 0;
+
+    u64 *src = phys_to_virt(src_phys);
+    u64 *dst = phys_to_virt(dst_phys);
+
+    for (unsigned i = 0; i < PT_ENTRIES; i++) {
+        u64 e = src[i];
+
+        if (!(e & PTE_PRESENT))
+            continue;
+        BUG_ON(e & PTE_HUGE); /* user mappings are always 4 KiB */
+        if (level > 1) {
+            u64 sub = clone_user_table(e & PTE_ADDR, level - 1);
+
+            if (sub == 0) {
+                free_user_table(dst_phys, level);
+                return 0;
+            }
+            dst[i] = (e & ~PTE_ADDR) | sub;
+            continue;
+        }
+        /* The child's view: writable pages start read-only and copy-on-write. */
+        if (e & PTE_WRITE)
+            e = (e & ~PTE_WRITE) | PTE_SW_COW;
+        pmm_page_ref(e & PTE_ADDR);
+        dst[i] = e;
+    }
+    return dst_phys;
+}
+
+/* Turns every writable user leaf below a table read-only and copy-on-write. */
+static void mark_cow_table(u64 phys, int level)
+{
+    u64 *table = phys_to_virt(phys);
+
+    for (unsigned i = 0; i < PT_ENTRIES; i++) {
+        u64 e = table[i];
+
+        if (!(e & PTE_PRESENT))
+            continue;
+        if (level > 1)
+            mark_cow_table(e & PTE_ADDR, level - 1);
+        else if (e & PTE_WRITE)
+            table[i] = (e & ~PTE_WRITE) | PTE_SW_COW;
+    }
+}
+
+struct address_space *vmm_fork_user_space(struct address_space *parent)
+{
+    struct address_space *child = kzalloc(sizeof(*child));
+
+    if (!child)
+        return NULL;
+    child->pml4_phys = alloc_table();
+    if (child->pml4_phys == 0) {
+        kfree(child);
+        return NULL;
+    }
+    child->lock = (struct spinlock)SPINLOCK_INIT("user page tables");
+
+    u64 *ppml4 = table_virt(parent->pml4_phys);
+    u64 *pml4 = table_virt(child->pml4_phys);
+    u64 *kernel_pml4 = table_virt(kernel_as.pml4_phys);
+
+    BUG_ON(!kernel_half_frozen);
+    for (unsigned i = PT_ENTRIES / 2; i < PT_ENTRIES; i++)
+        pml4[i] = kernel_pml4[i];
+
+    for (unsigned i = 0; i < PT_ENTRIES / 2; i++) {
+        u64 e = ppml4[i];
+
+        if (!(e & PTE_PRESENT))
+            continue;
+        u64 sub = clone_user_table(e & PTE_ADDR, 3);
+
+        if (sub == 0) {
+            vmm_destroy_user_space(child); /* drops every reference taken so far */
+            return NULL;
+        }
+        pml4[i] = (e & ~PTE_ADDR) | sub;
+    }
+
+    /*
+     * Only now, when nothing can fail, the parent's own writable pages go
+     * read-only too. Its TLB must learn that before it returns to user mode.
+     */
+    for (unsigned i = 0; i < PT_ENTRIES / 2; i++) {
+        if (ppml4[i] & PTE_PRESENT)
+            mark_cow_table(ppml4[i] & PTE_ADDR, 3);
+    }
+    if (read_cr3() == parent->pml4_phys)
+        write_cr3(parent->pml4_phys);
+    return child;
+}
+
+int vmm_cow_fault(struct address_space *as, uptr va)
+{
+    if (va >= KERNEL_HALF)
+        return -EINVAL;
+    va = ALIGN_DOWN(va, PAGE_SIZE_4K);
+
+    irqflags_t irq = spin_lock_irqsave(&as->lock);
+    int err = 0;
+    u64 *entry = walk(as, va, 1, false, &err);
+
+    if (!entry || !(*entry & PTE_PRESENT) || !(*entry & PTE_SW_COW)) {
+        spin_unlock_irqrestore(&as->lock, irq);
+        return -EINVAL;
+    }
+    u64 old = *entry & PTE_ADDR;
+    u64 frame = pmm_alloc_page();
+
+    if (frame == PMM_ALLOC_FAILED) {
+        spin_unlock_irqrestore(&as->lock, irq);
+        return -ENOMEM;
+    }
+    memcpy(phys_to_virt(frame), phys_to_virt(old), PAGE_SIZE_4K);
+    *entry = (*entry & ~(PTE_ADDR | PTE_SW_COW)) | frame | PTE_WRITE;
+    flush(as, va);
+    spin_unlock_irqrestore(&as->lock, irq);
+
+    pmm_page_unref(old);
+    return 0;
 }
 
 void vmm_destroy_user_space(struct address_space *as)

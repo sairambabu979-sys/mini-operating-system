@@ -15,6 +15,7 @@
 #include <arch/cpuid.h>
 #include <arch/extable.h>
 #include <arch/io.h>
+#include <arch/paging.h>
 #include <arch/percpu.h>
 #include <arch/setjmp.h>
 #include <arch/smp.h>
@@ -22,6 +23,7 @@
 #include <core/irq.h>
 #include <core/klog.h>
 #include <core/panic.h>
+#include <mm/vmm.h>
 #include <proc/process.h>
 #include <sched/sched.h>
 
@@ -112,9 +114,39 @@ static bool handle_expected(struct trap_frame *f)
     panic_trap(f, "expected trap fired with no way to resume");
 }
 
+/*
+ * A write to a copy-on-write page gets its writer a private copy and the
+ * instruction retries. The copy may come from user mode or from a
+ * copy_to_user() inside a syscall; either way the page is the current
+ * process's own user memory, and a kernel-mode fault that was an actual
+ * SMAP violation still faults after the copy and takes the normal path.
+ */
+static bool handle_cow_fault(struct trap_frame *f)
+{
+    /*
+     * Check the vector and the fault bits before task_current(): the #GP
+     * from a bad iretq reaches this handler with the *user* GS still
+     * loaded (enter_user's swapgs has run, iret_fault has not), and a
+     * per-CPU read there would fault inside the fault handler.
+     */
+    if (f->vector != VEC_PAGE_FAULT || !(f->error_code & PF_WRITE) || !(f->error_code & PF_PRESENT))
+        return false;
+    struct task *t = task_current();
+    uptr cr2;
+
+    if (!t->as)
+        return false;
+    cr2 = read_cr2();
+    if (cr2 >= KERNEL_HALF)
+        return false;
+    return vmm_cow_fault(t->as, cr2) == 0;
+}
+
 static void handle_exception(struct trap_frame *f)
 {
     if (handle_expected(f))
+        return;
+    if (handle_cow_fault(f))
         return;
 
     /* A process's fault is the process's problem: it dies, the kernel does not. */
