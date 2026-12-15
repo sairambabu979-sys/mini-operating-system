@@ -26,6 +26,8 @@
 struct spinlock {
     volatile u32 locked; /* 0 when free, else the holder's CPU id + 1 */
     const char *name;
+    u64 wait_cycles; /* TSC spent waiting for it, all told (the benchmarks) */
+    u32 waits;       /* acquisitions that had to wait */
 };
 
 #define SPINLOCK_INIT(lock_name)                                                                   \

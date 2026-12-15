@@ -32,7 +32,8 @@ irq: using the local APIC and 24 I/O APIC pin(s)
 hpet: 100.000000 MHz, 64-bit counter, 3 comparators, at 0xfed00000
 time: tick: local APIC timer at 1000 Hz (1000004 ns/tick); TSC 2100.897 MHz; calibrated against the HPET
 sched: MLFQ, 3 levels (2/5/10 ms slices), boost every 1000 ms, 16 KiB kernel stacks
-minios 1.8.0 (x86_64, debug build)
+smp: 1 of 1 CPU(s) online
+minios 1.9.0 (x86_64, debug build)
 ...
 init: pid 3, starting 11 programs
 hello: hello from ring 3, pid 4
@@ -130,6 +131,7 @@ the first line break). Unknown options are ignored.
 | `noapic` | 8259 PIC and PIT tick instead of the I/O APIC and LAPIC timer |
 | `x2apic` | switch the local APIC from xAPIC to x2APIC mode, if the CPU has x2APIC; no effect on the 8259 path |
 | `nohpet` | calibrate against PIT channel 2 instead of the HPET |
+| `cpus=N` | use at most N CPUs; `cpus=1` runs on the boot CPU alone |
 | `sched=rr` | round robin: every task on one level, instead of the multi-level feedback queue; any other value is ignored with a warning |
 | `ktest` | run the in-kernel test suite, report TAP and a summary for the screen, exit QEMU with its result; without QEMU's exit device (a real PC), halt with the summary on screen |
 | `ktest-plant-failure` | with `ktest`, make two tests fail, one a failed check and one returning with interrupts off, for the runner's own tests |
@@ -166,6 +168,7 @@ is not an archive: both must panic, as init lives in the initrd), `disk-bench.im
 | **Console** | COM1, plus a screen: UEFI GOP framebuffer (write-combining) or BIOS VGA text, so a machine without a serial port can still show the boot and later panics, if its firmware leaves VGA text mode or a linear 32-bit GOP framebuffer. A log ring replays the boot onto the screen. Outside a panic, drawing never runs with interrupts off once they are on, because a slow scroll would cost the clock ticks. |
 | **Interrupts** | ACPI discovery (RSDP, RSDT/XSDT, MADT, HPET; parser fuzzed on the host). Local APIC (xAPIC, or x2APIC when the firmware chose it or the `x2apic` option asks) + I/O APIC with interrupt source overrides honored. LAPIC timer and TSC calibrated against the HPET (or PIT channel 2), with each endpoint bracketed so a preemption cannot skew it, every wait bounded and implausible rates rejected: a broken HPET falls back to the PIT, and no working clock at all is a clear panic, not a hang. The 8259 + PIT path kept as a tested fallback (`noapic`). IRQ-safe spinlocks that report recursive locking instead of deadlocking. |
 | **Scheduling** | A multi-level feedback queue: three levels with 2, 5 and 10 ms slices. Tasks that mostly wait stay on top and preempt CPU-bound ones the moment they wake; CPU-bound tasks sink and share the bottom exactly, round robin. Runs shorter than a tick are charged with the TSC, so no task can hide between ticks, and once a second tasks that wait or starve go back to the top. `sched=rr` turns it into plain round robin. Preemption on interrupt exit, only when no lock is held. Wait queues that cannot lose wakeups, even when preempted mid-wait. Sleeping mutexes, sleep, exit codes, orphan adoption. |
+| **SMP** | Every CPU the MADT lists starts (up to 32), one at a time through startup code below 1 MiB, and runs tasks: one run queue, its three levels shared under one lock, with woken tasks sent to idle CPUs or preempting the lowest-ranked task by IPI, and pinning. Per-CPU state through GS; spinlocks that spin and name a deadlocked holder after 2 s; TLB shootdowns before freed kernel memory is reused; a panic stops every other CPU first. Device interrupts and the screen stay on the boot CPU. `cpus=N` caps them. |
 | **Processes** | Per-process address spaces, ELF loader, syscall/sysret. SYSRET avoided for non-canonical returns (CVE-2012-0217), with recovery when `iretq` itself faults. Validated user copies. Eager FPU switching, from a zeroed initial state. Faults kill only the faulting process (a machine check panics). RFLAGS.NT and AC set in ring 3 can neither crash another task nor switch SMAP off. |
 | **Input** | PS/2 keyboard through the 8042 (translation to scan code set 1, US layout, every controller wait bounded, the A20 and reset lines never touched) on IRQ 1, and COM1 receive on IRQ 4, into one queue that `read()` drains: raw bytes, no echo. `read()` blocks without losing a wakeup and rejects a bad buffer before taking a byte. The shell edits the line itself (Backspace, Ctrl-U, Ctrl-C, Ctrl-D; escape sequences swallowed) and runs programs by name, with up to 8 arguments split at spaces, alone or as a pipeline `a | b | c`, with `< file`, `> file` and `>> file`. |
 | **Files** | An initrd (a ustar archive the build makes with every program in `/bin` and `rootfs/` at `/`) that both loaders hand over and the kernel reserves, checks and runs programs from. `open`, `read`, `write`, `close`, `readdir`, `fstat` and `unlink` by absolute path: the initrd read-only, and `/tmp`, up to 32 files and 1 MiB in RAM, gone at reboot. A process's fds point at shared, counted open files (the console, an initrd file, a `/tmp` file, a pipe end), 0-2 given by `spawn` and 8 more of its own, all closed at exit. `pipe()`: a 4 KiB buffer with blocking reads and writes, the end of input when the last writer goes, `-EPIPE` when the last reader does. `cat`, `ls` and `wc`, and a shell whose `help` lists `/bin`. The tar reader (fuzzed), the path layer and `/tmp`'s core (checked against a model) are pure code, host-tested; the kernel tests check every file against a hash manifest written into the initrd. |
@@ -294,7 +297,7 @@ host. Under MLFQ it runs as the timer interrupt that woke it returns.
 These are deliberate scope cuts and known gaps (see [`docs/PLAN.md`](docs/PLAN.md)):
 
 - **Never booted on real hardware.** Every test that boots the kernel runs
-  under QEMU, on one CPU, with SeaBIOS or OVMF as the firmware: under the TCG
+  under QEMU, on one CPU and on two and four, with SeaBIOS or OVMF as the firmware: under the TCG
   emulator, and in CI under KVM on the runners' AMD EPYC and Intel Xeon too,
   which gives real clocks, a real TSC and real CPUID; the host unit tests run
   natively.
@@ -318,8 +321,11 @@ These are deliberate scope cuts and known gaps (see [`docs/PLAN.md`](docs/PLAN.m
   BIOS's VGA text screen (the ktest summary, and a panic drawn to its end),
   never the UEFI framebuffer. No real PC has run any of it, and the first one
   is likely to find something.
-- **One CPU.** Locks use atomic exchange and are written for SMP, but
-  there is no AP bring-up, no per-CPU run queues and no TLB shootdown.
+- **One scheduler lock, and the devices on the boot CPU.** Every CPU runs
+  tasks, but from one run queue under one lock, with no per-CPU queues or
+  load balancing; device interrupts and the screen stay on the boot CPU.
+  The kernel tests run on CPU 0, so only the init demo and the SMP tests
+  cover pipes, memory and processes across CPUs.
 - **ISA interrupts only.** No PCI interrupt routing, no MSI, and no ACPI AML
   interpreter (so no ACPI power-off or sleep states).
 - **No disk: only `/tmp` can be written, and only until reboot.** The

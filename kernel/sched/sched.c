@@ -883,6 +883,8 @@ void sched_get_stats(struct sched_stats *out)
     out->allocated = __atomic_load_n(&nallocated, __ATOMIC_RELAXED);
     out->runnable = runnable;
     out->last_boost_tick = last_boost_tick;
+    out->lock_waits = sched_lock.waits;
+    out->lock_wait_cycles = sched_lock.wait_cycles;
     unlock_sched(flags);
 }
 

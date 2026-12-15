@@ -42,8 +42,11 @@ void spin_lock_contended(struct spinlock *lock)
             spinlock_recursion(lock);
         if (holder == 0) {
             if (__atomic_compare_exchange_n(&lock->locked, &free, me, false, __ATOMIC_ACQUIRE,
-                                            __ATOMIC_RELAXED))
+                                            __ATOMIC_RELAXED)) {
+                lock->wait_cycles += rdtsc() - start; /* the lock's own: held now */
+                lock->waits++;
                 return;
+            }
             continue;
         }
         if (limit && rdtsc() - start > limit)
