@@ -4,7 +4,7 @@
 > **v1.2.0** = the keyboard, COM1 input and the shell · **v1.3.0** = arguments for programs ·
 > **v1.4.0** = the initrd, with files programs can read · **v1.4.1** = hardening, and macOS
 > builds · **v1.5.0** = pipes · **v1.6.0** = files you can write, in `/tmp` · **v1.7.0** = the
-> suite under KVM, and a kit for real PCs · **v1.8.0** = a multi-level feedback queue scheduler;
+> suite under KVM, and a kit for real PCs · **v1.8.0** = a multi-level feedback queue scheduler · **v1.9.0** = SMP;
 > §11 records the main additions and fixes, several of which fix v1.0.0 code ·
 > Target: x86_64, single core, QEMU first (TCG and KVM), never yet booted on real hardware
 >
@@ -461,7 +461,7 @@ M6 carry most of the schedule risk.
 ### Stretch goals (post-v1.0, in priority order)
 1. LAPIC timer (PIT-calibrated) + IOAPIC via ACPI MADT (done, HPET-calibrated; see §11)
 2. Priority scheduling / MLFQ, with latency benchmarks against RR (done; see §11)
-3. SMP bring-up (INIT-SIPI-SIPI, per-CPU run queues, real spinlocks) (in progress, parts 1 to 3 of 5 built: [design/smp.md](design/smp.md))
+3. SMP bring-up (INIT-SIPI-SIPI, per-CPU run queues, real spinlocks) (done, in five parts; see §11)
 4. Copy-on-write `fork()`
 5. initrd + a minimal VFS, so programs no longer need embedding (done, read-only; see §11)
 6. UEFI loader producing the same `boot_info` (done; see §11)
@@ -591,6 +591,12 @@ or something the implementation taught us.
 | Item | Notes |
 |------|-------|
 | A multi-level feedback queue (stretch goal 2) | Three levels with 2, 5 and 10 ms slices replace round robin: a task that uses a slice of CPU at its level moves down one, a task that wakes above the running one preempts it, the task it cuts short keeps its place, and once a second tasks that wait or starve go back to the top. Slices count ticks, so CPU-bound tasks still share the bottom exactly; runs shorter than a tick are charged with the TSC, so a task that sleeps across every tick cannot stay on top. `sched=rr` keeps round robin, as the benchmark's baseline and a fallback, and `make test` runs the suite under it too. `make bench` measures the wakeup latency of a thread beside four CPU-bound ones: about 1 µs under MLFQ and 48 ms under round robin, under TCG. Two of the design's rules were wrong, and the fairness test caught both (below). See [design/scheduler.md](design/scheduler.md). |
+
+**Built after v1.8.0** (released as v1.9.0)
+
+| Item | Notes |
+|------|-------|
+| SMP (stretch goal 3) | Built in five PRs, each leaving the suite green. Per-CPU state through GS and spinlocks that spin, record their holder and name it in a panic after 2 s; every CPU the MADT lists started one at a time, through startup code below 1 MiB, set up as the boot CPU is, x2APIC included (`cpus=N` caps them); TLB shootdowns before freed kernel memory is reused; the scheduler on every CPU, with one run queue under one lock, woken tasks sent to idle CPUs or preempting the lowest-ranked task by IPI, and pinning; a panic that stops every other CPU first. The design meant to audit each test that assumed one CPU; instead the kernel tests pin themselves to CPU 0 and new tasks inherit their creator's pin, so they keep the properties they were written for, and only the boot CPU draws the screen. `make test` runs the suite under `-smp 2` and `-smp 4`, the init demo across CPUs, and CI's `kvm` job all of it on four real CPUs. See [design/smp.md](design/smp.md). |
 
 **Learned the hard way** (each one is now covered by a test or a check)
 

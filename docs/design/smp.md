@@ -1,10 +1,11 @@
 # SMP (design)
 
-**Status: parts 1 to 4 built; part 5 proposed.** This is stretch goal 3 in
+**Status: built, in five parts, and released as v1.9.0.** This is stretch goal 3 in
 [PLAN.md](../PLAN.md#stretch-goals-post-v10-in-priority-order): starting
-the other CPUs, real spinlocks, and a scheduler that uses every CPU. When
-it is built, each section moves into the design document it changes
-(boot, interrupts, memory, scheduler) and this file goes.
+the other CPUs, real spinlocks, and a scheduler that uses every CPU. The
+plan was to move each section into the document it changes (boot,
+interrupts, memory, scheduler) once built; it stays here instead, as the
+one document of how the CPUs work together.
 
 ## What changes
 
@@ -369,9 +370,16 @@ Each part is one PR that leaves the suite green.
    - a sleeper woken across CPUs runs within a tick;
    - producer/consumer between CPUs loses no wakeup;
    - thread churn across CPUs gives back every frame.
-5. **Measurements, and v1.9.0.** IPI round trip, cross-CPU wakeup
-   latency, and wait time on `sched_lock` under load, in `make bench`.
-   KVM runs with `-smp 4` in CI, and the docs.
+5. **Measurements, and v1.9.0 (built).** `make bench` boots with four
+   CPUs and measures an IPI round trip (`smp_call()` to CPU 1 and back),
+   a wakeup across CPUs, and how often `schedule()` waits for
+   `sched_lock` with two yielding threads per CPU; spinlocks count the
+   waits and the cycles waited, on the contended path only. Under QEMU
+   11.1's TCG on an Apple Silicon Mac: 8 us, 17 us median, and 101,091
+   waits in 114,018 switches at 7 us each. TCG there may run the vCPUs
+   one at a time, so a CPU can wait while the holder's vCPU is not even
+   running: KVM's numbers decide whether per-CPU queues are worth it.
+   CI's `kvm` job runs every `-smp` run of `make test` on four real CPUs.
 
 ## Testing
 
