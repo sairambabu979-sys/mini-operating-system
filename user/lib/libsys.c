@@ -48,6 +48,16 @@ long sys_spawn(const char *name)
     return sys_spawnv(name, NULL);
 }
 
+long sys_fork(void)
+{
+    return syscall3(SYS_FORK, 0, 0, 0);
+}
+
+long sys_exec(const char *name, const char *const *args)
+{
+    return syscall3(SYS_EXEC, (long)name, (long)args, 0);
+}
+
 long sys_wait(int pid, int *status)
 {
     return syscall3(SYS_WAIT, pid, (long)status, 0);

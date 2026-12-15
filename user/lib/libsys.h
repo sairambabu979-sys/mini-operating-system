@@ -30,6 +30,16 @@ long sys_spawn(const char *name);
 long sys_spawnv(const char *name, const char *const *args);
 /* And with stdio[0..2] as the child's fds 0-2 (NULL: this process's own). */
 long sys_spawn_stdio(const char *name, const char *const *args, const int *stdio);
+/*
+ * Performs a fork() call. Returns 0 in the child, the child's pid in the
+ * parent, or a negative errno.
+ */
+long sys_fork(void);
+/*
+ * Performs an exec() call. On success it does not return. On failure it
+ * returns a negative errno and leaves the process unchanged.
+ */
+long sys_exec(const char *name, const char *const *args);
 long sys_wait(int pid, int *status);
 long sys_time_ms(void);
 long sys_read(int fd, void *buf, usize len);

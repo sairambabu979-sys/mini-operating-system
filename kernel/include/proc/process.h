@@ -60,6 +60,25 @@ int process_spawn_args(const char *name, const struct spawn_args *args, struct f
 /* The same, without arguments, on the console. */
 int process_spawn(const char *name);
 
+/*
+ * fork(): a new child of the current task, with a copy-on-write copy of
+ * its address space, its open files and its FPU state, and the same
+ * register state as at the syscall. The child's frame has RAX = 0, so
+ * its fork() returns 0; the parent gets the child's pid. -EAGAIN at
+ * TASK_MAX, -ENOMEM.
+ */
+int process_fork(const struct trap_frame *parent_frame);
+
+/*
+ * exec(): replaces the current process's image with a fresh address space
+ * loaded from bin/NAME with argv[0] the name and `args` after it. The
+ * fds, pid, parent and FPU state stay. On success the syscall's trap frame
+ * is rewritten to enter the new program (with RAX = 0) and 0 is returned;
+ * on failure the old image is untouched and the error is returned
+ * (-ENAMETOOLONG, -ENOENT, -ENOEXEC/-EINVAL, -ENOMEM).
+ */
+int process_exec(const char *name, const struct spawn_args *args, struct trap_frame *frame);
+
 /* A user-mode exception: report it and terminate the process. */
 __noreturn void process_kill_on_fault(const struct trap_frame *f);
 

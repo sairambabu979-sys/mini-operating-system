@@ -132,3 +132,55 @@ KTEST(pmm_double_free_panics)
     panic_expect_clear();
     KEXPECT(e.hit);
 }
+
+/* Sharing an order-0 frame: the last unref frees it, the others only drop a count. */
+KTEST(pmm_refcounts_share_one_frame)
+{
+    struct pmm_stats before, after;
+    u64 p = pmm_alloc_page();
+
+    pmm_get_stats(&before);
+    KEXPECT(p != PMM_ALLOC_FAILED);
+    KEXPECT_EQ(pmm_page_ref(p), p);
+    *(volatile u64 *)phys_to_virt(p) = 0x1234;
+    pmm_page_unref(p); /* one owner left: the frame stays */
+    KEXPECT_EQ(pmm_block_order(p), 0);
+    KEXPECT_EQ(*(volatile u64 *)phys_to_virt(p), 0x1234);
+    pmm_page_unref(p);
+    KEXPECT_EQ(pmm_block_order(p), -1);
+    pmm_get_stats(&after);
+    KEXPECT_EQ(after.free_frames, before.free_frames + 1);
+}
+
+/* pmm_free_page() must not pull a frame out from under its other owners. */
+KTEST(pmm_free_of_a_shared_frame_panics)
+{
+    struct kjmp_buf jb;
+    struct panic_expectation e;
+    u64 p = pmm_alloc_page();
+
+    KEXPECT(p != PMM_ALLOC_FAILED);
+    pmm_page_ref(p);
+    panic_expect(&e, &jb);
+    if (ksetjmp(&jb) == 0)
+        pmm_free_page(p);
+    panic_expect_clear();
+    KEXPECT(e.hit);
+    KEXPECT_EQ(pmm_block_order(p), 0); /* the frame is still there */
+    pmm_page_unref(p);
+    pmm_page_unref(p);
+    KEXPECT_EQ(pmm_block_order(p), -1);
+}
+
+/* And an unref must be for a frame the caller actually owns. */
+KTEST(pmm_unref_of_an_unowned_frame_panics)
+{
+    struct kjmp_buf jb;
+    struct panic_expectation e;
+
+    panic_expect(&e, &jb);
+    if (ksetjmp(&jb) == 0)
+        pmm_page_unref(0);
+    panic_expect_clear();
+    KEXPECT(e.hit);
+}

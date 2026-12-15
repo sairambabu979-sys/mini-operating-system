@@ -216,29 +216,41 @@ void pmm_free_pages(u64 phys, unsigned order)
               (unsigned long long)phys, order);
 }
 
-/* The allocated order-0 frame at phys, still in use; panics otherwise. */
-static struct page *pmm_shared_page(u64 phys)
+/*
+ * The allocated order-0 frame at phys, still in use, with pmm_lock held;
+ * panics otherwise. It drops the lock before panicking, so a panic caught
+ * by a test leaves the allocator usable.
+ */
+static struct page *pmm_shared_page(u64 phys, irqflags_t flags)
 {
     u64 pfn = pfn_of(phys);
 
-    if (!IS_ALIGNED(phys, PAGE_SIZE) || phys == 0 || pfn >= buddy.nframes)
+    if (!IS_ALIGNED(phys, PAGE_SIZE) || phys == 0 || pfn >= buddy.nframes) {
+        spin_unlock_irqrestore(&pmm_lock, flags);
         panic("pmm: bad shared frame %#llx", (unsigned long long)phys);
+    }
 
     struct page *p = &buddy.pages[pfn];
 
-    if (p->state != PAGE_ALLOC_HEAD || p->order != 0 || p->refcount == 0)
+    if (p->state != PAGE_ALLOC_HEAD || p->order != 0 || p->refcount == 0) {
+        unsigned state = p->state, order = p->order, refs = p->refcount;
+
+        spin_unlock_irqrestore(&pmm_lock, flags);
         panic("pmm: %#llx is not a live order-0 frame (state %u, order %u, refs %u)",
-              (unsigned long long)phys, p->state, p->order, p->refcount);
+              (unsigned long long)phys, state, order, refs);
+    }
     return p;
 }
 
 u64 pmm_page_ref(u64 phys)
 {
     irqflags_t flags = spin_lock_irqsave(&pmm_lock);
-    struct page *p = pmm_shared_page(phys);
+    struct page *p = pmm_shared_page(phys, flags);
 
-    if (p->refcount == 0xFFFFFFFFu)
+    if (p->refcount == 0xFFFFFFFFu) {
+        spin_unlock_irqrestore(&pmm_lock, flags);
         panic("pmm: reference count of %#llx would overflow", (unsigned long long)phys);
+    }
     p->refcount++;
     spin_unlock_irqrestore(&pmm_lock, flags);
     return phys;
@@ -247,11 +259,13 @@ u64 pmm_page_ref(u64 phys)
 void pmm_page_unref(u64 phys)
 {
     irqflags_t flags = spin_lock_irqsave(&pmm_lock);
-    struct page *p = pmm_shared_page(phys);
+    struct page *p = pmm_shared_page(phys, flags);
+    int err = 0;
 
     if (--p->refcount == 0)
-        BUG_ON(buddy_free(&buddy, pfn_of(phys), 0) != 0);
+        err = buddy_free(&buddy, pfn_of(phys), 0);
     spin_unlock_irqrestore(&pmm_lock, flags);
+    BUG_ON(err != 0);
 }
 
 void pmm_set_owner(u64 phys, u16 owner)

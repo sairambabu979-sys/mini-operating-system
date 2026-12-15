@@ -54,6 +54,12 @@ int main(void)
     expect("spawn(257 bytes of arguments)", sys_spawnv("hello", big_arg), -E2BIG);
     expect("spawn(bad name, then bad arguments)", sys_spawnv(KPTR, nine_args), -EFAULT);
     expect("spawn(no such image, with arguments)", sys_spawnv("no-such-program", one_arg), -ENOENT);
+    expect("exec(kernel pointer)", sys_exec((const char *)0xFFFF800000001000ull, NULL), -EFAULT);
+    expect("exec(args at a kernel pointer)", sys_exec("hello", (const char *const *)KPTR), -EFAULT);
+    expect("exec(no such image)", sys_exec("no-such-program", NULL), -ENOENT);
+    expect("exec(name too long)", sys_exec("aaaaaaaaaaaaaaaaaaaaaaaa", NULL), -ENAMETOOLONG);
+    expect("exec(9 arguments)", sys_exec("hello", nine_args), -E2BIG);
+    expect("exec(bad name, then bad arguments)", sys_exec(KPTR, nine_args), -EFAULT);
     big[0] = '\0';
     /* Exactly both limits: 8 arguments, 256 bytes in all. It must run. */
     for (int i = 0; i < SPAWN_ARGS_MAX; i++) {
